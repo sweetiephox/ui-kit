@@ -414,6 +414,9 @@
     "hooks/use-live.ts": {
       "class": "kit"
     },
+    "hooks/use-min-duration.ts": {
+      "class": "kit"
+    },
     "hooks/use-mobile.ts": {
       "class": "kit"
     },
@@ -445,6 +448,9 @@
       "class": "kit"
     },
     "lib/kit-config.ts": {
+      "class": "kit"
+    },
+    "lib/min-duration.ts": {
       "class": "kit"
     },
     "lib/operator.ts": {

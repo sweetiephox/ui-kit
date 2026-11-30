@@ -4,6 +4,18 @@ Every kit version, newest first. An entry is `## X.Y.Z — YYYY-MM-DD`; a major 
 `### Migration` section. Panels read the entries between their version and the one they sync
 to (`bin/kit-sync.mjs` prints them). Old entries are never edited.
 
+## 2.1.0 — 2026-12-01
+
+- **Loading animations play at least half a second.** Skeletons, refresh spinners, busy
+  buttons and the palette's "searching" row stay on screen 500ms once shown; a sooner
+  answer waits out the rest (`lib/min-duration.ts`, new `hooks/use-min-duration.ts`,
+  `usePoll`, `ConfirmDialog`, the bulk runner, `Freshness`, the command palette). Tests
+  wait up to 3s for async UI (`tests/setup.ts`). `usePoll`
+  takes `showing` for a caller that already shows data (`useLive` passes it for its seed).
+- **Dialog and card footers no longer show a vertical stripe.** Their translucent
+  `bg-muted/50` was blended per 256px GPU tile and rounded apart; they use opaque
+  `bg-popover-tint` (new token) and `bg-table-tint`.
+
 ## 2.0.0 — 2026-12-01
 
 Fixes from a full review of 1.0.0. Major because production panels now refuse to serve

@@ -987,6 +987,14 @@ Every screen designs all of these, with one component per role (`components/kit/
 
 - Skeletons have the final element's exact height (row `h-6`, input/button `h-8`, chart the
   chart's height), so nothing moves when data lands.
+- **A loading animation plays at least 500ms** once it is on screen (`MIN_LOADING_MS`,
+  `lib/min-duration.ts`): an answer that comes sooner waits out the rest before it replaces
+  the skeleton or spinner, so nothing blinks on and off. `usePoll` does this for every
+  skeleton and refresh indicator (counted from when the indicator appeared: a refresh shows
+  nothing for 150ms, and an answer within that waits for nothing); a spinner driven by a
+  `busy` or `loading` prop goes through `useMinDuration(flag)`; an async action that ends in
+  a transition (ConfirmDialog closing, a bulk action) awaits `waitOutMinimum(startedAt)`
+  first. Route `loading.tsx` fallbacks are React Suspense's and aren't held.
 - A panel's route group has `loading.tsx`, `error.tsx` and `not-found.tsx` built from these
   (`bin/new-panel` writes all three); a 404 page's title is the `h1` (`titleAs="h1"`) and its
   breadcrumb ends in `NotFoundCrumb`.
@@ -1120,6 +1128,10 @@ text-muted-foreground`; the header row's bottom rule is balanced by `pt-[0.5px]`
 
 - **Popups** (`popover`, `dropdown-menu`, `select`, `combobox`, `dialog`, `alert-dialog`, `sheet`): `shadow-popup` (kit.css
   `--popup-shadow`, deeper in dark mode) instead of shadcn's `shadow-md`/`shadow-lg`.
+- **Footer bands** (`alert-dialog`, `card`): opaque `bg-popover-tint` / `bg-table-tint`
+  (kit.css) instead of `bg-muted/50`. A translucent band is blended per GPU raster tile and
+  rounded 1/255 apart, so wide footers showed a 256px vertical stripe. Never put a
+  translucent fill on a large surface over an opaque one: mix it into a token.
 - **`Calendar`:** `CalendarDayButton` attaches its ref, so focus follows the arrow keys.
 - **`Select`:** a wrapper that holds the open state; a letter, ↓, Space or Enter on a closed
   trigger opens the popup instead of changing the value unseen.

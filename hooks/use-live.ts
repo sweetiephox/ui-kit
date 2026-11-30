@@ -59,6 +59,9 @@ export function useLive<T>(
       initial !== undefined &&
       young &&
       (initialKey === undefined || initialKey === key),
+    // a seed on screen is replaced like a refresh, never held as a skeleton
+    showing:
+      initial !== undefined && (initialKey === undefined || initialKey === key),
   })
   const [firstKey] = useState(key)
   // how old the seed is, for Freshness: its read time, never after the mount

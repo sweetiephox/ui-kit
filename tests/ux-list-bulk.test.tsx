@@ -5,6 +5,7 @@ import {
   renderHook,
   screen,
   within,
+  waitFor,
 } from "@testing-library/react"
 import { useState } from "react"
 import { describe, expect, it, vi } from "vitest"
@@ -83,13 +84,14 @@ describe("ConfirmDialog type-to-confirm", () => {
       fireEvent.click(button)
     })
     expect(onConfirm).toHaveBeenCalledTimes(1)
-    // The failure stays in the dialog; the dialog stays open.
-    expect(screen.getByRole("alert").textContent).toBe("Backend down.")
+    // The failure stays in the dialog, after the spinner's minimum time; the
+    // dialog stays open.
+    expect((await screen.findByRole("alert")).textContent).toBe("Backend down.")
     expect(onOpenChange).not.toHaveBeenCalledWith(false)
     await act(async () => {
       fireEvent.click(button)
     })
-    expect(onOpenChange).toHaveBeenCalledWith(false)
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
   })
 })
 

@@ -162,7 +162,10 @@ describe("Settings saves against a revision (2)", () => {
     document.getElementById(`setting-${key}`) as HTMLInputElement
 
   async function reviewAndSave() {
-    fireEvent.click(screen.getByRole("button", { name: "Review and save" }))
+    // The previous save's dialog closes after its spinner's minimum time.
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Review and save" })
+    )
     const confirm = await screen.findByRole("button", { name: "Save settings" })
     await act(async () => fireEvent.click(confirm))
   }
