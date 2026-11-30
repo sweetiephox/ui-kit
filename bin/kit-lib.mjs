@@ -158,9 +158,12 @@ export function hasCommit(kitDir, commit) {
   return gitOk(kitDir, ["cat-file", "-e", `${commit}^{commit}`])
 }
 
-/** Uncommitted changes in a work tree (ignored files don't count). */
-export function isDirty(dir) {
-  return git(dir, ["status", "--porcelain"]) !== ""
+/** Uncommitted changes in a work tree (ignored files don't count; untracked files
+ *  count unless untracked is false). */
+export function isDirty(dir, { untracked = true } = {}) {
+  const args = ["status", "--porcelain"]
+  if (!untracked) args.push("--untracked-files=no")
+  return git(dir, args) !== ""
 }
 
 export function inWorkTree(dir) {
@@ -1436,7 +1439,8 @@ export function releaseCheck({
         problems.push(`tag ${tag} (${at}) is not on ${branch}`)
     } else notes.push(`no local branch ${branch}: not checked that the tag is on it`)
   } else {
-    if (isDirty(kitDir))
+    // What gets tagged is the commit: untracked files can't change it.
+    if (isDirty(kitDir, { untracked: false }))
       problems.push("the work tree has uncommitted changes")
     if (want) {
       const tagged = spawnSync(
