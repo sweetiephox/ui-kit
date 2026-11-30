@@ -25,8 +25,16 @@ test.describe("desktop", () => {
   }) => {
     await page.goto("/demo/nodes")
     await page.getByRole("button", { name: /^degraded/ }).click()
+    // The region options are enabled from the current facets: wait for the
+    // filtered answer, then for it to replace the loading UI (which plays at
+    // least 500ms), before choosing one.
+    const filtered = page.waitForResponse(
+      (r) => r.url().includes("/nodes?") && r.url().includes("q=e")
+    )
     await page.locator("#nodes-q").fill("e")
     await expect(page).toHaveURL(/q=e/)
+    await filtered
+    await expect(page.locator("[aria-busy=true]")).toHaveCount(0)
     await page.getByRole("combobox", { name: "Region" }).click()
     await page.locator("[role=option]:not([data-disabled])").first().click()
     await page.keyboard.press("Escape")
@@ -37,6 +45,8 @@ test.describe("desktop", () => {
     await page.getByRole("button", { name: "Load", exact: true }).click()
     await expect(page).toHaveURL(/sort=-load/)
     await sorted
+    // The sorted rows replace the previous ones once the loading UI has played.
+    await expect(page.locator("[aria-busy=true]")).toHaveCount(0)
     await expect(page.locator("a[data-row-link]").first()).not.toHaveAttribute(
       "href",
       "/demo/nodes/ams-edge-01"
