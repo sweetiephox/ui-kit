@@ -51,25 +51,46 @@ const DEMO = [
 ]
 
 for (const path of [...DOCS, ...DEMO]) {
-  test(`${path}: no CSP violations, no serious axe violations`, async ({ page }) => {
-    // The page-in fade would be caught half way and read as low contrast.
-    await page.emulateMedia({ reducedMotion: "reduce" })
-    // `npm run serve` is a production build with the nonce CSP (lib/csp.ts):
-    // any inline script or style without the nonce shows up here.
-    const blocked: string[] = []
-    page.on("console", (message) => {
-      if (/Content Security Policy/.test(message.text()))
-        blocked.push(message.text())
+  for (const theme of ["light", "dark"] as const) {
+    test(`${path} (${theme}): no page errors, no CSP violations, no serious axe violations`, async ({
+      page,
+    }) => {
+      // The page-in fade would be caught half way and read as low contrast.
+      // The theme follows the system until a reader picks one.
+      await page.emulateMedia({ reducedMotion: "reduce", colorScheme: theme })
+      // `npm run serve` is a production build with the nonce CSP (lib/csp.ts):
+      // any inline script or style without the nonce shows up here.
+      const blocked: string[] = []
+      // An uncaught error, or one React reports (a hydration mismatch is
+      // minified error #418 in production), fails the route too.
+      const errors: string[] = []
+      page.on("console", (message) => {
+        if (/Content Security Policy/.test(message.text()))
+          blocked.push(message.text())
+        else if (
+          message.type() === "error" &&
+          /Minified React error|Hydration|hydrat/i.test(message.text())
+        )
+          errors.push(message.text())
+      })
+      page.on("pageerror", (error) => errors.push(error.message))
+      await page.goto(path)
+      await page.waitForLoadState("networkidle")
+      expect(blocked, blocked.join("\n")).toEqual([])
+      expect(errors, errors.join("\n")).toEqual([])
+      // The examples' source too: a closed <details> is skipped by axe.
+      await page
+        .locator("details:not([open])")
+        .evaluateAll((all) =>
+          all.forEach((el) => ((el as HTMLDetailsElement).open = true))
+        )
+      const results = await new AxeBuilder({ page }).analyze()
+      const serious = results.violations.filter((v) =>
+        ["serious", "critical"].includes(v.impact ?? "")
+      )
+      expect(serious, JSON.stringify(serious, null, 2)).toEqual([])
     })
-    await page.goto(path)
-    await page.waitForLoadState("networkidle")
-    expect(blocked, blocked.join("\n")).toEqual([])
-    const results = await new AxeBuilder({ page }).analyze()
-    const serious = results.violations.filter((v) =>
-      ["serious", "critical"].includes(v.impact ?? "")
-    )
-    expect(serious, JSON.stringify(serious, null, 2)).toEqual([])
-  })
+  }
 }
 
 test("a #hash link keeps the top bar on screen", async ({ page }) => {

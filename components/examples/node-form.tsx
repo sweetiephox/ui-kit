@@ -1,6 +1,7 @@
 "use client"
 
-import { useState } from "react"
+import { useRef, useState } from "react"
+import { flushSync } from "react-dom"
 
 import { Definition, DefinitionList } from "@/components/kit/definition"
 import { FormBar, focusFormBarStatus } from "@/components/kit/form-bar"
@@ -126,6 +127,10 @@ function check(
  * server's 422 after it), the FormBar saying why Save is disabled, and the
  * leave guard while there are unsaved edits. Try the name `ams-edge-01` or
  * the address `10.20.11.11`: the server refuses them, the form says where.
+ *
+ * The fields are locked while a save runs: what is sent is what the form
+ * shows, so the success can leave the page without dropping a later edit.
+ * Discard offers Undo until the next edit.
  */
 export function NodeForm({
   initial,
@@ -150,6 +155,8 @@ export function NodeForm({
   /** Server messages no field shows (FormBar errors). */
   const [other, setOther] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
+  /** The open Undo toast of the last Discard, closed by the next edit. */
+  const undoToast = useRef<string | null>(null)
 
   const changed = FIELDS.filter((key) => draft[key] !== saved[key])
   const dirty = changed.length > 0
@@ -160,7 +167,14 @@ export function NodeForm({
     server[key] ?? (touched.has(key) ? local[key] : undefined)
   const invalid = Object.keys(local).length
 
+  function closeUndo() {
+    if (undoToast.current) toast.close(undoToast.current)
+    undoToast.current = null
+  }
+
   function set<K extends FieldKey>(key: K, value: Draft[K]) {
+    // A newer edit: Undo would overwrite it with the discarded draft.
+    closeUndo()
     setDraft((d) => ({ ...d, [key]: value }))
     // The server's message was about the old value.
     setServer(({ [key]: _gone, ...rest }) => (void _gone, rest))
@@ -177,16 +191,22 @@ export function NodeForm({
   /** Back to the saved values, in place; the toast can put the edits back. */
   function discard(event: React.MouseEvent) {
     const edits = draft
-    setDraft(saved)
+    // The draft Discard leaves: Undo applies only while it is still there.
+    const baseline = saved
+    closeUndo()
+    setDraft(baseline)
     setServer({})
     setOther([])
     setTouched(new Set())
     // Discard disables itself: focus goes to the status line (§12).
     focusFormBarStatus(event.currentTarget)
-    toastUndo({
+    undoToast.current = toastUndo({
       title: "Changes discarded",
       description: plural(changed.length, "change"),
-      onUndo: () => setDraft(edits),
+      onUndo: () => {
+        undoToast.current = null
+        setDraft((current) => (current === baseline ? edits : current))
+      },
     })
   }
   const touch = (key: FieldKey) => setTouched((t) => new Set(t).add(key))
@@ -202,6 +222,7 @@ export function NodeForm({
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (busy) return
     const form = event.currentTarget
     setTouched(new Set(FIELDS))
     if (invalid) {
@@ -233,6 +254,8 @@ export function NodeForm({
       })
       guard.done(`/demo/nodes/${encodeURIComponent(input.name)}`)
     } catch (error) {
+      // Unlock the fields first: a disabled control can't take focus.
+      flushSync(() => setBusy(false))
       const { fields, other } = fieldErrors(error, FIELDS)
       if (Object.keys(fields).length || other.length) {
         setServer(fields)
@@ -248,9 +271,8 @@ export function NodeForm({
           description: error instanceof Error ? error.message : undefined,
           type: "error",
         })
+        focusFormBarStatus(form)
       }
-    } finally {
-      setBusy(false)
     }
   }
 
@@ -299,177 +321,185 @@ export function NodeForm({
           />
         }
       >
-        <FieldSet>
-          <FieldLegend>Identity</FieldLegend>
-          <FieldGroup>
-            {creating ? (
-              <Field data-invalid={invalidAttr("name")}>
-                <FieldLabel htmlFor="node-name">Name</FieldLabel>
-                <Input
-                  id="node-name"
-                  className="font-mono sm:w-64"
-                  spellCheck={false}
-                  autoComplete="off"
-                  value={draft.name}
-                  aria-invalid={invalidAttr("name")}
-                  aria-describedby={describe("name")}
-                  onBlur={() => touch("name")}
-                  onChange={(e) => setName(e.target.value.trim().toLowerCase())}
-                />
-                {hint(
-                  "name",
-                  "Site, role and a two-digit number. The site sets the region. It can’t be changed later."
-                )}
-              </Field>
-            ) : null}
-            <div className="grid gap-6 sm:grid-cols-2">
-              <Field data-invalid={invalidAttr("region")}>
-                <FieldLabel id="node-region-label">Region</FieldLabel>
-                <SelectField
-                  id="node-region"
-                  labelledBy="node-region-label"
-                  aria-describedby={describe("region")}
-                  aria-invalid={invalidAttr("region")}
-                  placeholder="Pick a region"
-                  value={draft.region}
-                  onValueChange={(value) => {
-                    set("region", value)
-                    touch("region")
-                  }}
-                  options={REGIONS.map((r) => ({
-                    value: r.id,
-                    label: r.label,
-                    hint: r.sites.join(", "),
-                  }))}
-                  className="w-full"
-                />
-                {hint("region", null)}
-              </Field>
-              <Field data-invalid={invalidAttr("role")}>
-                <FieldLabel id="node-role-label">Role</FieldLabel>
-                <SelectField
-                  id="node-role"
-                  labelledBy="node-role-label"
-                  aria-describedby={describe("role")}
-                  aria-invalid={invalidAttr("role")}
-                  placeholder="Pick a role"
-                  value={draft.role}
-                  onValueChange={(value) => {
-                    set("role", value)
-                    touch("role")
-                  }}
-                  options={ROLES.map((role) => ({ value: role, label: role }))}
-                  className="w-full"
-                />
-                {hint("role", null)}
-              </Field>
-            </div>
-          </FieldGroup>
-        </FieldSet>
-
-        <FieldSet>
-          <FieldLegend>Network</FieldLegend>
-          <FieldGroup>
-            <div className="grid gap-6 sm:grid-cols-2">
-              <Field data-invalid={invalidAttr("address")}>
-                <FieldLabel htmlFor="node-address">Address</FieldLabel>
-                <Input
-                  id="node-address"
-                  className="font-mono"
-                  inputMode="decimal"
-                  spellCheck={false}
-                  autoComplete="off"
-                  value={draft.address}
-                  aria-invalid={invalidAttr("address")}
-                  aria-describedby={describe("address")}
-                  onBlur={() => touch("address")}
-                  onChange={(e) => set("address", e.target.value.trim())}
-                />
-                {hint("address", "The private IPv4 the agent listens on.")}
-              </Field>
-              <Field data-invalid={invalidAttr("capacity")}>
-                <FieldLabel htmlFor="node-capacity">Capacity</FieldLabel>
-                <InputGroup className="sm:w-40">
-                  <InputGroupInput
-                    id="node-capacity"
-                    className="tabular-nums"
-                    inputMode="numeric"
+        {/* Locked while saving: the save sends what is shown here. */}
+        <fieldset disabled={busy} className="grid min-w-0 gap-8">
+          <FieldSet>
+            <FieldLegend>Identity</FieldLegend>
+            <FieldGroup>
+              {creating ? (
+                <Field data-invalid={invalidAttr("name")}>
+                  <FieldLabel htmlFor="node-name">Name</FieldLabel>
+                  <Input
+                    id="node-name"
+                    className="font-mono sm:w-64"
+                    spellCheck={false}
                     autoComplete="off"
-                    value={draft.capacity}
-                    aria-invalid={invalidAttr("capacity")}
-                    aria-describedby={describe("capacity")}
-                    onBlur={() => touch("capacity")}
-                    onChange={(e) => set("capacity", e.target.value.trim())}
+                    value={draft.name}
+                    aria-invalid={invalidAttr("name")}
+                    aria-describedby={describe("name")}
+                    onBlur={() => touch("name")}
+                    onChange={(e) =>
+                      setName(e.target.value.trim().toLowerCase())
+                    }
                   />
-                  <InputGroupAddon align="inline-end">
-                    <InputGroupText>sessions</InputGroupText>
-                  </InputGroupAddon>
-                </InputGroup>
-                {hint("capacity", "New sessions go elsewhere past this.")}
-              </Field>
-            </div>
-          </FieldGroup>
-        </FieldSet>
+                  {hint(
+                    "name",
+                    "Site, role and a two-digit number. The site sets the region. It can’t be changed later."
+                  )}
+                </Field>
+              ) : null}
+              <div className="grid gap-6 sm:grid-cols-2">
+                <Field data-invalid={invalidAttr("region")}>
+                  <FieldLabel id="node-region-label">Region</FieldLabel>
+                  <SelectField
+                    id="node-region"
+                    labelledBy="node-region-label"
+                    aria-describedby={describe("region")}
+                    aria-invalid={invalidAttr("region")}
+                    placeholder="Pick a region"
+                    value={draft.region}
+                    onValueChange={(value) => {
+                      set("region", value)
+                      touch("region")
+                    }}
+                    options={REGIONS.map((r) => ({
+                      value: r.id,
+                      label: r.label,
+                      hint: r.sites.join(", "),
+                    }))}
+                    className="w-full"
+                  />
+                  {hint("region", null)}
+                </Field>
+                <Field data-invalid={invalidAttr("role")}>
+                  <FieldLabel id="node-role-label">Role</FieldLabel>
+                  <SelectField
+                    id="node-role"
+                    labelledBy="node-role-label"
+                    aria-describedby={describe("role")}
+                    aria-invalid={invalidAttr("role")}
+                    placeholder="Pick a role"
+                    value={draft.role}
+                    onValueChange={(value) => {
+                      set("role", value)
+                      touch("role")
+                    }}
+                    options={ROLES.map((role) => ({
+                      value: role,
+                      label: role,
+                    }))}
+                    className="w-full"
+                  />
+                  {hint("role", null)}
+                </Field>
+              </div>
+            </FieldGroup>
+          </FieldSet>
 
-        <FieldSet>
-          <FieldLegend>Ownership</FieldLegend>
-          <FieldGroup>
-            <Field data-invalid={invalidAttr("team")}>
-              <FieldLabel id="node-team-label">Team</FieldLabel>
-              <SelectField
-                id="node-team"
-                labelledBy="node-team-label"
-                aria-describedby={describe("team")}
-                aria-invalid={invalidAttr("team")}
-                placeholder="Pick a team"
-                value={draft.team}
-                onValueChange={(value) => {
-                  set("team", value)
-                  touch("team")
-                }}
-                options={TEAMS.map((team) => ({ value: team, label: team }))}
-                className="w-full sm:w-64"
-              />
-              {hint("team", "Gets the alerts for this node.")}
-            </Field>
-            <Field data-invalid={invalidAttr("tags")}>
-              <FieldLabel htmlFor="node-tags">
-                Tags{" "}
-                <span className="font-normal text-muted-foreground">
-                  (optional)
-                </span>
-              </FieldLabel>
-              <Input
-                id="node-tags"
-                className="font-mono"
-                spellCheck={false}
-                autoComplete="off"
-                value={draft.tags}
-                aria-invalid={invalidAttr("tags")}
-                aria-describedby={describe("tags")}
-                onChange={(e) => set("tags", e.target.value)}
-              />
-              {hint("tags", "Separate tags with commas.")}
-            </Field>
-            <Field data-invalid={invalidAttr("note")}>
-              <FieldLabel htmlFor="node-note">
-                Note{" "}
-                <span className="font-normal text-muted-foreground">
-                  (optional)
-                </span>
-              </FieldLabel>
-              <Textarea
-                id="node-note"
-                rows={3}
-                value={draft.note}
-                aria-invalid={invalidAttr("note")}
-                aria-describedby={describe("note")}
-                onChange={(e) => set("note", e.target.value)}
-              />
-              {hint("note", "Shown on the node’s page. Say why, not what.")}
-            </Field>
-          </FieldGroup>
-        </FieldSet>
+          <FieldSet>
+            <FieldLegend>Network</FieldLegend>
+            <FieldGroup>
+              <div className="grid gap-6 sm:grid-cols-2">
+                <Field data-invalid={invalidAttr("address")}>
+                  <FieldLabel htmlFor="node-address">Address</FieldLabel>
+                  <Input
+                    id="node-address"
+                    className="font-mono"
+                    inputMode="decimal"
+                    spellCheck={false}
+                    autoComplete="off"
+                    value={draft.address}
+                    aria-invalid={invalidAttr("address")}
+                    aria-describedby={describe("address")}
+                    onBlur={() => touch("address")}
+                    onChange={(e) => set("address", e.target.value.trim())}
+                  />
+                  {hint("address", "The private IPv4 the agent listens on.")}
+                </Field>
+                <Field data-invalid={invalidAttr("capacity")}>
+                  <FieldLabel htmlFor="node-capacity">Capacity</FieldLabel>
+                  <InputGroup className="sm:w-40">
+                    <InputGroupInput
+                      id="node-capacity"
+                      className="tabular-nums"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={draft.capacity}
+                      aria-invalid={invalidAttr("capacity")}
+                      aria-describedby={describe("capacity")}
+                      onBlur={() => touch("capacity")}
+                      onChange={(e) => set("capacity", e.target.value.trim())}
+                    />
+                    <InputGroupAddon align="inline-end">
+                      <InputGroupText>sessions</InputGroupText>
+                    </InputGroupAddon>
+                  </InputGroup>
+                  {hint("capacity", "New sessions go elsewhere past this.")}
+                </Field>
+              </div>
+            </FieldGroup>
+          </FieldSet>
+
+          <FieldSet>
+            <FieldLegend>Ownership</FieldLegend>
+            <FieldGroup>
+              <Field data-invalid={invalidAttr("team")}>
+                <FieldLabel id="node-team-label">Team</FieldLabel>
+                <SelectField
+                  id="node-team"
+                  labelledBy="node-team-label"
+                  aria-describedby={describe("team")}
+                  aria-invalid={invalidAttr("team")}
+                  placeholder="Pick a team"
+                  value={draft.team}
+                  onValueChange={(value) => {
+                    set("team", value)
+                    touch("team")
+                  }}
+                  options={TEAMS.map((team) => ({ value: team, label: team }))}
+                  className="w-full sm:w-64"
+                />
+                {hint("team", "Gets the alerts for this node.")}
+              </Field>
+              <Field data-invalid={invalidAttr("tags")}>
+                <FieldLabel htmlFor="node-tags">
+                  Tags{" "}
+                  <span className="font-normal text-muted-foreground">
+                    (optional)
+                  </span>
+                </FieldLabel>
+                <Input
+                  id="node-tags"
+                  className="font-mono"
+                  spellCheck={false}
+                  autoComplete="off"
+                  value={draft.tags}
+                  aria-invalid={invalidAttr("tags")}
+                  aria-describedby={describe("tags")}
+                  onChange={(e) => set("tags", e.target.value)}
+                />
+                {hint("tags", "Separate tags with commas.")}
+              </Field>
+              <Field data-invalid={invalidAttr("note")}>
+                <FieldLabel htmlFor="node-note">
+                  Note{" "}
+                  <span className="font-normal text-muted-foreground">
+                    (optional)
+                  </span>
+                </FieldLabel>
+                <Textarea
+                  id="node-note"
+                  rows={3}
+                  value={draft.note}
+                  aria-invalid={invalidAttr("note")}
+                  aria-describedby={describe("note")}
+                  onChange={(e) => set("note", e.target.value)}
+                />
+                {hint("note", "Shown on the node’s page. Say why, not what.")}
+              </Field>
+            </FieldGroup>
+          </FieldSet>
+        </fieldset>
       </MainAside>
 
       <FormBar status={status} errors={other}>

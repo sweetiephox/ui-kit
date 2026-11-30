@@ -230,7 +230,11 @@ Showcase: `/foundations/layout`, `/components/navigation`, `/patterns/detail-pag
   `border-shell-line`: one solid colour. Dark `--border` is translucent white, which renders
   lighter over the lighter sidebar than over the page. A sticky `h-12` top bar holds the sidebar toggle, the
   breadcrumb, the command palette button and the theme toggle; every top-bar control is a
-  32px ghost button (the palette button icon-only on phones). Pass the `sidebar_state` cookie
+  32px ghost button (the palette button icon-only on phones). The browser chrome's colour
+  follows the theme: the root layout's `viewport.themeColor` (`themeColorTags()`,
+  `lib/theme-color.ts`) picks by the system scheme for the first paint, and **`ThemeColor`**
+  (`theme-color.tsx`, mounted once inside `ThemeProvider` in the root layout) sets every
+  theme-color tag to a theme the reader chose, and puts them back on "system". Pass the `sidebar_state` cookie
   as `defaultOpen`. It collapses to an icon rail (⌘B) and becomes a sheet below `md`; between
   `md` and `lg` it folds to the rail (`autoCollapse`, on by default with `collapsible="icon"`;
   an offcanvas shell opts in and folds away).
@@ -426,7 +430,11 @@ search(q, signal), listHref })`, mounted in the layout: debounced, aborted when 
   results grouped under `name`, the first result highlighted, plus "Search <name> for …".
   Recent rows show their filters ("Nodes · down, eu-west"). `AppShell paletteIndex` adds
   static rows (the docs index), shown once something is typed; `paletteCommandGroups` limits
-  page commands. `/` focuses the page's search box, else opens the palette.
+  page commands. `/` focuses the page's search box, else opens the palette. "The page's
+  search box" is one the reader can use (`slashSearchTarget` in `lib/shortcuts.ts`): the
+  first enabled, rendered SearchInput; a copy in a hidden desktop filter row never takes
+  the key. On a phone whose search sits in the closed filter sheet, `/` opens the sheet
+  with focus in its search box.
 
 ### Buttons and links
 
@@ -521,7 +529,8 @@ Showcase: `/components/selects`.
 `DateTimeField`: when to use which is §6 Dropdowns. `DateField` takes `today` from the
 server's `now`, never the browser clock. Its calendar (react-day-picker,
 `date-field-calendar.tsx`) loads when the browser is idle after the field mounts, or on hover
-or focus of the trigger.
+or focus of the trigger. `DateTimeField` takes either order: a valid time typed before any
+day is kept ("Pick a day to go with 14:30.") and given to the day when it is picked.
 
 ### Filters
 
@@ -569,7 +578,10 @@ Showcase: `/components/tables`, `/patterns/list-page`, `/patterns/scale`.
   kit storage key is per panel through `panelStorageKey`, so two panels on one origin never
   share one); the server
   and the first paint use the defaults, so markup never mismatches. The menu hides where
-  `mobileRow` takes over.
+  `mobileRow` takes over. A column hidden by width (`hidden xl:table-cell`) keeps that rule;
+  below its width the menu says so ("Shown from 1280px wide" under the item, the reader's
+  tick kept) and counts it as hidden ("Columns, 1 hidden"), so the menu, its count and the
+  table agree (`ColumnOption.shownFrom`, `ColumnVisibility.hiddenByWidth`).
 - **Selection** (`hooks/use-row-selection.ts` + `selection` + `bulkActions`;
   `row-select.tsx`, `lib/selection.ts`): only when there is a bulk action worth having. A
   checkbox column first; the row link moves to the first data cell. The checkbox sits on a
@@ -595,7 +607,16 @@ Showcase: `/components/tables`, `/patterns/list-page`, `/patterns/scale`.
   (`toastUndo` with the inverse call). Phones: "Select all on page"; 44px targets on touch.
 - **List loading and paging:** `ListTable loading` with rows dims them, sets `aria-busy` and
   the toolbar says "Searching…"; never stale rows under a fresh count. The page is in the URL.
-  `Pager compact` adds a top pager in the toolbar; "Previous/Next" unless sorted by time;
+- **Stale rows are inert:** while the rows on screen answer another query than the current
+  one (a filter, sort or page on its way, or its request failed), `ListTable stale` disables
+  the row checkboxes and "select all", drops `rowEvents`, and gives cells `ctx.stale` so
+  their row menus disable every item ("Waiting for the current results"). A selection made
+  on the current result stays (cross-page within the same filters).
+- **Pager:** `Pager compact` adds a top pager in the toolbar; `labels="time"` (Newer /
+  Older, the default) only for a list sorted newest first, `labels="sequence"` (Previous /
+  Next) for every other order. A page past the end (a shared old URL, the last row of the
+  last page deleted) reads "No rows on this page · 135 total", and the list's empty state
+  offers First page and Last page.
   `afterPageChange` scrolls the table into view. `sortOptions` gives phones a Sort select.
   `FilterChips multiple` takes a comma list; `FilterBar fieldsActive` counts only the sheet's
   filters, and the sheet's actions sit above its fields.
@@ -626,7 +647,9 @@ Showcase: `/components/overlays`.
   for the resource name when the blast radius is large ("Type this to confirm:" on its
   own line; the name as a mono block in the input's font size and padding, with a
   `CopyButton` at its end; a 6px gap; then the input). Its copy is frozen while it closes;
-  a long description scrolls in a `FadeScroll`.
+  a long description scrolls in a `FadeScroll`. The box never outgrows the viewport: on a
+  short screen (a landscape phone, a software keyboard) the title, description and typed
+  confirmation scroll as one middle part, and the error and the buttons stay below it.
 - Popovers are `p-3 text-sm`; lists inside use `table-dense`; a popover that holds a list has
   an accessible name.
 - **Confirming, more:** the typed phrase matches ignoring case and spaces at the ends, and a
@@ -653,7 +676,8 @@ Showcase: `/components/feedback`, `/patterns/data`.
 - **`Freshness`** (`freshness.tsx`): how old the data on screen is, in UTC, with a refresh
   `icon-sm` button that spins while refreshing. Goes in `PageHeader status`. It re-renders
   every second only in the first minute, then when the label changes; a hidden tab doesn't
-  tick.
+  tick. Nothing in it depends on the clock until hydration (the server render and the first
+  client render agree), so a seed without a read time never mismatches.
 - **`JobProgress`** + `useJob` (`job-progress.tsx`, `lib/job.ts`): work that can outlast a
   proxy timeout is started with a `202 {job}` and followed by polling; the endpoint and
   fetcher are parameters. A page resumes a running job from its data (`resume`). A failed
@@ -715,9 +739,11 @@ Showcase: `/components/charts`, `/patterns/dashboard`.
 
 - **`TimeSeries`** (`time-series.tsx`, shadcn chart on Recharts 3): one metric over time.
   The value line `--chart-value` 2px, context lines muted; horizontal grid only; a fixed
-  height per use, and its skeleton matches. Ticks come from `timeTicks` (shared with
-  `ThresholdChart`): evenly spaced round UTC times, hours with the day at midnight up to about
-  two days, else days, as many as the measured width fits.
+  height per use, and its skeleton matches. The x axis is numeric time (epoch ms): samples
+  sit where their time is, so an irregular series shows its gaps. Ticks come from
+  `timeTicks` (shared with `ThresholdChart`), placed by time, not by samples: evenly spaced
+  round UTC times, minutes or hours with the day at midnight up to about two days, else days,
+  as many as the measured width fits; a range with no round time inside gets one mid-range.
 - **`ThresholdChart`** (`threshold-chart.tsx`, `lib/thresholds.ts`): a value against up to
   four limits, bands shaded with tone `-bg`, a baseline dashed `muted-foreground`; points
   that open something are real SVG links (24px hit circle, ring on focus, `aria-label`). A
@@ -734,6 +760,8 @@ Showcase: `/components/charts`, `/patterns/dashboard`.
   things ran or will run. DayTimeline thins its hour labels to the measured axis width. Cells
   and marks are graphic links; labels `text-xs tabular-nums
 muted`; the grid scrolls inside its own container on phones.
+- `DayStrip`'s summary counts what it draws: days in the period, one entry per day (the
+  worst, when the data repeats a day).
 - `TimeSeries`, `ThresholdChart` and `WeekGrid` carry a text summary for screen readers;
   the strips and bar lists label every bar. Legends use the same variables as the lines; one
   metric per chart.
@@ -761,11 +789,12 @@ Showcase: `/patterns/data`, `/patterns/access`.
   keeps the data on screen while refetching; `requestedAt` says when the data on screen was
   asked for, so a local edit is kept until a poll sent after it lands. A hidden tab doesn't
   poll; failures in a row back off (2, 4, then at most 8 intervals), so a dead backend isn't
-  hammered. The server page seeds with `withReadTime` (`initial` + `initialAt`): a seed read
+  hammered; a success, `reload` or a new `key` starts the count over. The server page seeds with `withReadTime` (`initial` + `initialAt`): a seed read
   just now skips the first client read, an older one (browser back/forward) is read again at
   once and shown with its own age, never as fresh.
 - **Writes without an answer:** a write that ends in no connection, a timeout or the
-  proxy's 504 may have been done. It reads `OUTCOME_UNKNOWN` ("reload and check"), never
+  proxy's 504 may have been done; so may one whose success status came with a body that
+  broke off or isn't JSON (the error carries the 2xx). It reads `OUTCOME_UNKNOWN` ("reload and check"), never
   "retry", and `ConfirmDialog` won't send it again from the same dialog.
 - **Weight:** a library one screen needs (an editor, a calendar, a chart, a palette) loads on
   demand (`next/dynamic` or `import()` on intent), never in the shared bundle, and with its
@@ -988,12 +1017,14 @@ Showcase: `/patterns/access`.
   layout passes the nonce to next-themes. Styles keep `'unsafe-inline'` (style attributes).
   Every page renders per request; panels already do.
 - **The proxy proves itself:** it also sends `X-Proxy-Secret: <PROXY_SECRET>`, and the panel
-  (`lib/proxy-trust.ts`) refuses `/api` and ignores the identity header without it, so a local
-  process or another container that reaches the port directly can't pose as an operator.
-  `PROXY_SECRET` lives in the env_file; unset (local dev) the check is skipped. An identity
-  with a comma (a client copy the proxy appended to) is refused. In Caddy:
-  `header_up X-Proxy-Secret {env.PANEL_PROXY_SECRET}` and
-  `header_up X-mTLS-Username {tls_client_subject}` (replace, never append).
+  (`lib/proxy-trust.ts`) checks it for pages (`proxy.ts`), `/api` and every server-side
+  `backend()` read, so a local process or another container that reaches the port directly
+  can't pose as an operator or read panel data. `PROXY_SECRET` lives in the env_file and is
+  **required in production**: without it every request but `/healthz` gets 503. Development
+  (`next dev`) trusts everything; `KIT_DEMO_MODE=1` does the same in production and is for
+  demos only. An identity with a comma (a client copy the proxy appended to) is refused. In
+  Caddy with the `mtls` plugin: `mtls` in the site (it sets `X-mTLS-Username`) and
+  `reverse_proxy … { header_up X-Proxy-Secret {env.PANEL_PROXY_SECRET} }`.
 - **No cross-site writes:** `/api` refuses a non-GET/HEAD request unless `Sec-Fetch-Site` is
   `same-origin` (or, without it, `Origin` matches the host). The client certificate travels
   with cross-site requests like a cookie, so this is the CSRF guard.
@@ -1037,6 +1068,9 @@ edit here or the kit's tests fail.
 - **`Card`:** `data-badge-size="regular"`; `CardTitle` renders an `h2` (`as` changes the
   level).
 - **`Checkbox`:** a dash when `indeterminate` (a table's page checkbox); a stronger border.
+- **`AlertDialog`:** the popup is bounded to the viewport (`max-h-[calc(100dvh-2rem)]`) and
+  scrolls on its own (`overflow-y-auto`, `overscroll-contain`), so its actions are never off
+  a short screen; `ConfirmDialog` lays it out as a column with only the middle scrolling.
 - **`Dialog`:** `max-h` with its own scroll (`overscroll-contain`), a sticky opaque footer,
   `data-badge-size="regular"`. **`Sheet`:** the same badge size; the closing overlay doesn't
   catch clicks.

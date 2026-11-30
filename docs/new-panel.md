@@ -6,7 +6,8 @@ in sync later) plus a scaffold it owns. Allow about ten minutes; most of it is `
 You need: Node 24 or newer, git, network access to the npm registry, and a checkout of this
 kit with no uncommitted changes you want in the panel (the panel gets the kit's **HEAD
 commit**, not the working tree; check out a release tag, `git checkout v1.0.0`, for a
-release).
+release; `bin/release-check.mjs v1.0.0` confirms the tag and its versions agree,
+[releasing.md](releasing.md)).
 
 Create the panel where its repository will live, with the git identity you commit as
 already configured for that location.
@@ -69,12 +70,22 @@ git add -A && git commit -m "Panel from ui-kit $(node -p 'require("./.kit/lock.j
    are the panel's own files from the start: not in the lock, never touched by `kit-sync`.
    It refuses, writing nothing, if any of them exists.
 
-Every path in the manifest is checked first (relative, inside the panel, never through a
-symlink; [kit-sync.md](kit-sync.md) › kit-sync); an invalid path or package stops it before
-any file is written.
+Everything that can be checked is checked before the first write: every path in the manifest
+(relative, inside the panel, never through a symlink; [kit-sync.md](kit-sync.md) ›
+kit-sync), every destination (a directory where a file goes is refused), the packages, and
+the example (an unknown name, or any of its files already in the panel, stops it). Nothing is
+written when one of those fails.
 
-It refuses a project that already has `.kit/lock.json`: an existing panel is updated with
-`bin/kit-sync.mjs` ([kit-sync.md](kit-sync.md)).
+**An interrupted run resumes.** Once the checks pass, `new-panel` writes
+`.kit/new-panel.json`, a run record with the kit commit, the arguments and the steps done
+(install, packages, example), and removes it when the last step finishes. If a step fails
+(npm offline, a registry error), fix the cause and run **the same command** again: it reads
+the record and finishes the remaining steps against the same kit commit, even if the kit
+checkout has moved on. A run with other arguments is refused while the record exists.
+(`bin/kit-new-panel.mjs` holds these steps; `bin/new-panel` checks its arguments and calls it.)
+
+It refuses a project that has `.kit/lock.json` and no run record (a finished panel): an
+existing panel is updated with `bin/kit-sync.mjs` ([kit-sync.md](kit-sync.md)).
 
 All four checks pass on a fresh panel. `npm run dev` shows the shell with an empty
 Overview; with the example, run it against the stub backend and open `/items`:
@@ -125,12 +136,33 @@ server, then a client view with `FilterBar`, `ListTable` and `Pager`, with its o
 
 **Deploy:** `compose.yml` sets `BACKEND_URL`; secrets go in `secrets/panel.env`
 (`PROXY_SECRET`, `BACKEND_TOKEN`), which `.gitignore` keeps out of the repo. The port is
-published on `127.0.0.1` only; the mTLS proxy is the one way in. The image is built from
+published on `127.0.0.1` only; the mTLS proxy is the one way in.
+
+**`PROXY_SECRET` is required in production.** The access proxy proves itself by sending it
+as `X-Proxy-Secret` on every request; the panel checks it before rendering any page
+(`proxy.ts`), before forwarding any `/api` call, and before any server-side backend read
+(`lib/server-api.ts`), all through `lib/proxy-trust.ts`. A request without it gets 403, so
+a process that reaches the port directly can neither read panel data through the backend
+credential nor claim an identity. A production panel with no `PROXY_SECRET` at all fails
+closed: 503 for every page and `/api` call, and an error in its log. `/healthz` is the one
+open path (compose's health check calls it on `127.0.0.1`). `npm run dev` checks nothing.
+With the `mtls` Caddy gateway, which already sets `X-mTLS-Username` (and `X-mTLS-Groups`),
+add the secret to the panel's site:
+
+```caddy
+reverse_proxy 127.0.0.1:<port> {
+	header_up X-Proxy-Secret {env.PANEL_PROXY_SECRET}
+}
+```
+
+with the same value as `PANEL_PROXY_SECRET` in Caddy's environment and `PROXY_SECRET` in
+`secrets/panel.env`. (`KIT_DEMO_MODE=1` turns the check off in production for a demo with no
+proxy, as the kit's showcase does; never set it in a deployment.) The image is built from
 `Dockerfile` and named by `IMAGE`. Delete the example's `app/mock-backend` and
 `lib/items-stub.ts` once `BACKEND_URL` points at the real backend.
 
 **CI:** `.github/workflows/kit-diff.yml` checks the panel's kit files against the locked kit
-version on every pull request. It is skipped until the repository variable `KIT_REPO` holds
+version on every pull request (an edited or deleted kit file fails it). It is skipped until the repository variable `KIT_REPO` holds
 the kit's clone URL; set it to turn the check on. Add your own build-and-test workflow
 next to it.
 

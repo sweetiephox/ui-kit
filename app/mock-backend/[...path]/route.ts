@@ -137,9 +137,11 @@ export async function PUT(request: Request, { params }: Context) {
   if (resource === "settings") {
     const input = await body<PanelSettings>(request)
     const errors = validateSettings(input)
-    return errors.length
-      ? detail(422, errors)
-      : Response.json(saveSettings(input))
+    if (errors.length) return detail(422, errors)
+    // Against the revision it was read at: 409 when someone else changed
+    // the same setting meanwhile (lib/demo-backend.ts saveSettings).
+    const saved = saveSettings(input)
+    return saved.ok ? Response.json(saved.settings) : detail(409, saved.message)
   }
   if (resource !== "nodes" || !id) return detail(404, "Not found")
   if (!storeNode(id)) return detail(404, `No node named ${id}.`)

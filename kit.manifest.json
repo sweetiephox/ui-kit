@@ -258,6 +258,9 @@
     "components/kit/states.tsx": {
       "class": "kit"
     },
+    "components/kit/theme-color.tsx": {
+      "class": "kit"
+    },
     "components/kit/status-badge.tsx": {
       "class": "kit"
     },
@@ -463,6 +466,9 @@
       "class": "kit"
     },
     "lib/selection.ts": {
+      "class": "kit"
+    },
+    "lib/theme-color.ts": {
       "class": "kit"
     },
     "lib/server-api.ts": {

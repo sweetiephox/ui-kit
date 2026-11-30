@@ -45,11 +45,13 @@ export function DayStrip({
   className?: string
 }) {
   const all = periodDays(from, to)
-  const byDay = new Map(days.map((d) => [d.day, d]))
+  // One entry per drawn day: what the cells show is what the summary says
+  // (days outside the period and duplicates never reach either).
+  const byDay = visibleDays(days, all)
   return (
     <div
       role="img"
-      aria-label={stripSummary(days, all.length, empty)}
+      aria-label={stripSummary([...byDay.values()], all.length, empty)}
       // Fluid: the cells share the strip's width (8px at most each).
       className={cn(
         "flex w-full min-w-0 cursor-default items-center gap-px",
@@ -79,19 +81,45 @@ export function DayStrip({
   )
 }
 
-/** "30 days: 2 failed, 1 slow, 4 ok, 23 no data" (labels in tone order). */
+const WORST_FIRST: Tone[] = ["danger", "warn", "ok", "info", "neutral"]
+
+/**
+ * The entries a strip draws, by day: only days in `period`, and one per day
+ * (the worst tone, when `days` repeats one).
+ */
+export function visibleDays(
+  days: readonly StripDay[],
+  period: readonly string[]
+): Map<string, StripDay> {
+  const inPeriod = new Set(period)
+  const byDay = new Map<string, StripDay>()
+  for (const entry of days) {
+    if (!inPeriod.has(entry.day)) continue
+    const seen = byDay.get(entry.day)
+    if (
+      !seen ||
+      WORST_FIRST.indexOf(entry.tone) < WORST_FIRST.indexOf(seen.tone)
+    )
+      byDay.set(entry.day, entry)
+  }
+  return byDay
+}
+
+/**
+ * "30 days: 2 failed, 1 slow, 4 ok, 23 no data" (labels in tone order).
+ * `days` are the drawn ones, one per day (`visibleDays`).
+ */
 export function stripSummary(
   days: readonly StripDay[],
   total: number,
   empty = "no data"
 ): string {
-  const order: Tone[] = ["danger", "warn", "ok", "info", "neutral"]
   const counts = new Map<string, number>()
-  for (const tone of order)
+  for (const tone of WORST_FIRST)
     for (const d of days)
       if (d.tone === tone) counts.set(d.label, (counts.get(d.label) ?? 0) + 1)
   const parts = [...counts].map(([label, n]) => `${n} ${label.toLowerCase()}`)
-  const gaps = total - days.length
+  const gaps = Math.max(0, total - days.length)
   if (gaps > 0) parts.push(`${gaps} ${empty}`)
   return `${total} days: ${parts.join(", ") || empty}`
 }

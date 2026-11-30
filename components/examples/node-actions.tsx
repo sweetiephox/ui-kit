@@ -39,7 +39,9 @@ export function drainBlocked(state: NodeState): string | null {
  * commands in ⌘K.
  *
  * - Every write ends with an Undo toast that runs the inverse call (drain →
- *   resume, delete → restore), and the page reloads after it.
+ *   resume, delete → restore), and the page reloads after it. Resume puts
+ *   the node back as it was before its drain, and refuses once it is no
+ *   longer draining (resumed or deleted by someone else meanwhile).
  * - The action is guarded inside (a ⌘K command can't send it twice), and the
  *   button is `aria-disabled` while it runs, so it keeps focus.
  * - Drain on a node with nothing to drain is disabled with the reason beside it.
@@ -77,7 +79,8 @@ export function NodeActions({
             await demoApi.resume(name)
             toast.add({
               title: "Drain undone",
-              description: `${name} is serving again.`,
+              // Back as it was before the drain: a degraded node stays degraded.
+              description: `${name} takes sessions again.`,
               type: "success",
             })
             nodesChanged()

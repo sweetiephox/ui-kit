@@ -16,6 +16,9 @@ const start = (key: string): Pager => ({ key, stack: [null], offsets: [0] })
  * Cursor pagination state for a list endpoint (`next_cursor` / opaque
  * cursors). Going back pops the stack, so "Newer" always returns to the exact
  * page you saw. A new `resetKey` (the filters as a string) returns to page 1.
+ * `next` ignores a cursor already on the stack (a double click while the
+ * page loads). Still disable the Pager's buttons until the current cursor's
+ * page has arrived (`hasNext` only from that page's `next_cursor`).
  *
  *   const pager = useCursorPager(JSON.stringify(filters))
  *   const poll = usePoll((signal) => api.tasks({ ...filters, cursor: pager.cursor }, { signal }),
@@ -33,11 +36,18 @@ export function useCursorPager(resetKey: string) {
   const next = useCallback(
     (cursor: string | null | undefined, count: number) => {
       if (!cursor) return
-      setState((s) => ({
-        ...s,
-        stack: [...s.stack, cursor],
-        offsets: [...s.offsets, s.offsets[s.offsets.length - 1] + count],
-      }))
+      setState((s) =>
+        // A cursor already on the stack is a repeat: a second click on Next
+        // while its page loads still passes the shown page's next_cursor.
+        // Pushing it again would skip nothing and miscount the offset.
+        s.stack.includes(cursor)
+          ? s
+          : {
+              ...s,
+              stack: [...s.stack, cursor],
+              offsets: [...s.offsets, s.offsets[s.offsets.length - 1] + count],
+            }
+      )
     },
     []
   )

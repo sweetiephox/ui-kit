@@ -5,7 +5,7 @@ import { capped } from "@/lib/body-limit"
 
 import {
   PROXY_SECRET_HEADER,
-  fromProxy,
+  proxyRefusal,
   sameOriginWrite,
 } from "@/lib/proxy-trust"
 
@@ -77,21 +77,19 @@ async function forward(
   request: NextRequest,
   { params }: { params: Promise<{ path: string[] }> }
 ) {
+  // Only requests that came through the access proxy (lib/proxy-trust.ts:
+  // 403 without its secret, 503 when production has no PROXY_SECRET at
+  // all), and writes only from the panel's own pages (CSRF: the client
+  // certificate travels with cross-site requests like a cookie).
+  const refusal = proxyRefusal(request.headers)
+  if (refusal) {
+    return Response.json({ detail: refusal.detail }, { status: refusal.status })
+  }
   const backend = process.env.BACKEND_URL
   if (!backend) {
     return Response.json(
       { detail: "BACKEND_URL is not set for this panel." },
       { status: 503 }
-    )
-  }
-
-  // Only requests that came through the access proxy (lib/proxy-trust.ts),
-  // and writes only from the panel's own pages (CSRF: the client
-  // certificate travels with cross-site requests like a cookie).
-  if (!fromProxy(request.headers)) {
-    return Response.json(
-      { detail: "not via the access proxy" },
-      { status: 403 }
     )
   }
   if (!sameOriginWrite(request.method, request.headers)) {

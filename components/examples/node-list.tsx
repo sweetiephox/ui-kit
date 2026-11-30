@@ -59,9 +59,11 @@ import {
 } from "@/lib/demo-data"
 import {
   activeFilters,
+  cursorOfPage,
   filtersKey,
   joinList,
   NODE_PARAMS,
+  PAGE_SIZE,
   pageOfCursor,
   pollKey,
   splitList,
@@ -88,6 +90,7 @@ const CLEARED = {
   attention: "",
   page: "",
 }
+const STALE_HINT = "Waiting for the current results"
 const VERB = { drain: "Drain", resume: "Resume", delete: "Delete" } as const
 // Phones have no headers to click. The default stays "name" (NODE_PARAMS):
 // this is the inventory, where an operator looks a node up and pages
@@ -236,6 +239,9 @@ export function NodeList({
   const unavailable = !!error && !page
   const waiting = !live.data && !!last && !error
   const searching = waiting && last.filters !== filters
+  // The rows on screen answer another query (a filter, sort or page on its
+  // way, or one that failed): nothing on them can be selected or acted on.
+  const stale = !live.data && !!last
 
   const selection = useRowSelection({ resetKey: filters })
   const runner = useBulkRunner()
@@ -282,7 +288,7 @@ export function NodeList({
     },
     {
       id: "nodes:expiring",
-      label: "Show certificates expiring in 14 days",
+      label: "Show certificates expiring soon (Settings › warning window)",
       group: "Nodes",
       keywords: ["filter", "cert"],
       icon: <FilterIcon aria-hidden />,
@@ -393,8 +399,12 @@ export function NodeList({
         hideable: false,
         align: "end",
         className: "w-12",
-        cell: (node) => {
-          const blocked = resumes(node.state) ? null : drainBlocked(node.state)
+        cell: (node, { stale }) => {
+          const blocked = stale
+            ? STALE_HINT
+            : resumes(node.state)
+              ? null
+              : drainBlocked(node.state)
           return (
             <RowMenu
               label={`Actions for ${node.name}`}
@@ -405,6 +415,8 @@ export function NodeList({
                   ? {
                       label: "Resume",
                       icon: PlayIcon,
+                      disabled: !!blocked,
+                      hint: blocked ?? undefined,
                       onSelect: () =>
                         handlers.current?.run("resume", [node.name]),
                     }
@@ -420,6 +432,8 @@ export function NodeList({
                   label: "Delete",
                   icon: Trash2Icon,
                   destructive: "dialog",
+                  disabled: stale,
+                  hint: stale ? STALE_HINT : undefined,
                   onSelect: () => handlers.current?.confirmDelete([node.name]),
                 },
               ]}
@@ -446,8 +460,8 @@ export function NodeList({
         hasNext={!!page.next_cursor}
         onPrev={() => goTo(page.prev_cursor)}
         onNext={() => goTo(page.next_cursor)}
-        prevLabel="Previous"
-        nextLabel="Next"
+        // Sorted by name, state or load, never newest first.
+        labels="sequence"
       />
     ) : null
 
@@ -555,7 +569,7 @@ export function NodeList({
           checked={params.expiring === "1"}
           onCheckedChange={(on) => setFilter({ expiring: on ? "1" : "" })}
         >
-          Expires in 14 days
+          Expires soon
         </FilterToggle>
         {/* Only when set (the overview's "needs attention" link): it stays
             visible so it can be turned off, without widening the row otherwise. */}
@@ -598,6 +612,7 @@ export function NodeList({
           onSortChange={(sort) => setParams({ sort, page: "" })}
           sortOptions={SORTS}
           loading={live.initial || waiting}
+          stale={stale}
           columnsKey="demo:nodes"
           defaultHidden={["latency"]}
           selection={selection}
@@ -671,13 +686,29 @@ export function NodeList({
             pastEnd ? (
               <span className="inline-flex flex-col items-center gap-2">
                 This page is past the end of the list.
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setParams({ page: "" })}
-                >
-                  First page
-                </Button>
+                <span className="flex flex-wrap justify-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setParams({ page: "" })}
+                  >
+                    First page
+                  </Button>
+                  {/* The last row of the last page deleted: one page back. */}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      setParams({
+                        page: pageOfCursor(
+                          cursorOfPage(Math.ceil(page.total / PAGE_SIZE))
+                        ),
+                      })
+                    }
+                  >
+                    Last page
+                  </Button>
+                </span>
               </span>
             ) : active ? (
               <span className="inline-flex flex-col items-center gap-2">

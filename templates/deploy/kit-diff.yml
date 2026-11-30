@@ -1,6 +1,7 @@
 # Kit drift check (GitHub Actions). It runs bin/kit-diff from the kit against
 # this panel and fails when the panel's copy of a kit file differs from the kit
-# (local-edit or conflict; docs/kit-sync.md in the kit). The kit is cloned at
+# or is gone (local-edit, conflict, collision, missing; docs/kit-sync.md in the
+# kit). The kit is cloned at
 # the version this panel's .kit/lock.json records, so the check never fails
 # just because the kit moved on.
 #

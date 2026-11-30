@@ -11,9 +11,13 @@ import { cn } from "@/lib/utils"
  * useCursorPager (hooks/use-cursor-pager.ts), or a page in the URL. Hidden
  * when everything fits.
  *
- * - The labels follow the sort: "Newer / Older" (the default) for lists by
- *   time; a list by name or load passes `prevLabel="Previous"
- *   nextLabel="Next"`.
+ * - The labels follow the sort: `labels="time"` (the default), "Newer /
+ *   Older", only for a list sorted newest first; any other order (by name,
+ *   state, load, or oldest first) passes `labels="sequence"`: "Previous /
+ *   Next". `prevLabel` / `nextLabel` override either.
+ * - A page past the end (a shared stale URL, the last row of the last page
+ *   deleted) says "No rows on this page · 135 total", never an impossible
+ *   range; the page itself should offer a way back (DESIGN.md §14).
  * - `compact`: icon buttons and the range, for the table's toolbar, so the
  *   keyboard reaches the pager before the rows (the bottom one is a page of
  *   Tabs away). It has no live region; the bottom one announces the range.
@@ -30,8 +34,9 @@ export function Pager({
   hasNext,
   onPrev,
   onNext,
-  prevLabel = "Newer",
-  nextLabel = "Older",
+  labels = "time",
+  prevLabel = labels === "sequence" ? "Previous" : "Newer",
+  nextLabel = labels === "sequence" ? "Next" : "Older",
   compact = false,
   label = compact ? "Pages, top" : "Pages",
   className,
@@ -45,6 +50,9 @@ export function Pager({
   hasNext: boolean
   onPrev: () => void
   onNext: () => void
+  /** The buttons' wording: "time" (default) Newer / Older for a list newest
+   *  first; "sequence" Previous / Next for every other order. */
+  labels?: "time" | "sequence"
   prevLabel?: string
   nextLabel?: string
   /** The toolbar variant: icon buttons named by the labels. */
@@ -54,9 +62,7 @@ export function Pager({
   className?: string
 }) {
   if (!hasPrev && !hasNext) return null
-  const from = count === 0 ? 0 : offset + 1
-  const to = offset + count
-  const range = `${num(from)}–${num(to)} of ${num(total)}`
+  const range = pagerRange(total, offset, count)
   return (
     <nav
       aria-label={label}
@@ -113,6 +119,12 @@ export function Pager({
       </Button>
     </nav>
   )
+}
+
+/** "26–50 of 135"; "No rows on this page · 135 total" for a page past the end. */
+export function pagerRange(total: number, offset: number, count: number) {
+  if (count <= 0) return `No rows on this page · ${num(total)} total`
+  return `${num(offset + 1)}–${num(offset + count)} of ${num(total)}`
 }
 
 /**

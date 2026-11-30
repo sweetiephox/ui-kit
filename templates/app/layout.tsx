@@ -6,10 +6,12 @@ import { Geist_Mono, Inter } from "next/font/google"
 import "./globals.css"
 // The panel's own CSS, layered after the kit's (globals.css imports kit.css).
 import "./panel.css"
+import { ThemeColor } from "@/components/kit/theme-color"
 import { ThemeProvider } from "@/components/theme-provider"
 import { Toaster } from "@/components/ui/toast"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { NONCE_HEADER } from "@/lib/csp"
+import { themeColorTags } from "@/lib/theme-color"
 import { cn } from "@/lib/utils"
 import { kitConfig } from "@/kit.config"
 
@@ -31,14 +33,10 @@ export const metadata: Metadata = {
 }
 
 // The browser chrome (mobile address bar, PWA title bar) matches the page:
-// globals.css --background, light oklch(1 0 0) and dark oklch(0.145 0 0).
-// A meta tag can't read a CSS variable, so these are its sRGB values; it
-// follows the system scheme, which is the theme's default.
+// the system scheme's colour from the first paint (lib/theme-color.ts), and
+// <ThemeColor> below follows a theme the reader picks over it.
 export const viewport: Viewport = {
-  themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
-    { media: "(prefers-color-scheme: dark)", color: "#0a0a0a" },
-  ],
+  themeColor: themeColorTags(),
 }
 
 export default async function RootLayout({
@@ -62,6 +60,7 @@ export default async function RootLayout({
             script) get the request's nonce too (lib/csp.ts). */}
         <CSPProvider nonce={nonce}>
           <ThemeProvider nonce={nonce}>
+            <ThemeColor />
             <TooltipProvider>
               <Toaster>{children}</Toaster>
             </TooltipProvider>

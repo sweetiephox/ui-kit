@@ -64,7 +64,22 @@ export type DemoNotification = {
   read: boolean
 }
 
-type Deleted = { node: FleetNode; at: string }
+/** What a node was before a drain, put back by resume (or its Undo). */
+type BeforeDrain = Pick<
+  FleetNode,
+  "state" | "sessions" | "latencyMs" | "bandwidthMbps"
+>
+
+/**
+ * A deleted node and the lifecycle it was in, so restore resumes it: a
+ * pending provisioning deadline (real ms) and the state before a drain.
+ */
+type Deleted = {
+  node: FleetNode
+  at: string
+  provisionAt?: number
+  before?: BeforeDrain
+}
 
 type Store = {
   /** Real ms when the store was made: the demo clock's zero. */
@@ -75,8 +90,8 @@ type Store = {
   deleted: Map<string, Deleted>
   /** Drains started here: sessions at the start and when (real ms). */
   drains: Map<string, { from: number; at: number }>
-  /** Sessions before a drain, given back by resume. */
-  before: Map<string, number | null>
+  /** The state and telemetry before a drain, given back by resume. */
+  before: Map<string, BeforeDrain>
   /** Nodes enrolled here, and when (real ms) they start serving. */
   provisioning: Map<string, number>
   notifications: DemoNotification[]
@@ -86,6 +101,8 @@ type Store = {
   /** Cancelled jobs: id → real ms of the cancel. */
   cancelled: Map<string, number>
   settings: PanelSettings
+  /** Earlier settings by revision, to tell a save's own edits from stale values. */
+  settingsHistory: Map<number, SettingsValues>
   seq: number
 }
 
@@ -115,6 +132,9 @@ function makeStore(): Store {
     jobs: [],
     cancelled: new Map(),
     settings: { ...DEFAULT_SETTINGS },
+    settingsHistory: new Map([
+      [DEFAULT_SETTINGS.revision, valuesOf(DEFAULT_SETTINGS)],
+    ]),
     seq: 0,
   }
 }
@@ -328,6 +348,12 @@ function matcher(q: string) {
 
 type Filter = (node: NodeSummary) => boolean
 
+/** Expires within the saved warning window (Settings › Warn before expiry). */
+function certExpiring(node: NodeSummary) {
+  const days = store().settings.certWarnDays
+  return Date.parse(node.certExpiresAt) - DEMO_NOW < days * 86_400_000
+}
+
 function filtersOf(query: NodesQuery): Record<string, Filter> {
   const states = list(query.state)
   const regions = list(query.region)
@@ -339,9 +365,7 @@ function filtersOf(query: NodesQuery): Record<string, Filter> {
     region: (node) => !regions.length || regions.includes(node.region),
     role: (node) => !roles.length || roles.includes(node.role),
     team: (node) => !teams.length || teams.includes(node.team),
-    expiring: (node) =>
-      query.expiring !== "1" ||
-      Date.parse(node.certExpiresAt) - DEMO_NOW < 14 * 86_400_000,
+    expiring: (node) => query.expiring !== "1" || certExpiring(node),
     attention: (node) => query.attention !== "1" || needsAttention(node),
   }
 }
@@ -427,7 +451,10 @@ export type Overview = {
   versions: { version: string; nodes: number }[]
   throughput: typeof THROUGHPUT
   handshake: typeof HANDSHAKE_P95
+  /** Certificates expiring within `certWarnDays`: the `expiring=1` filter's total. */
   expiringCerts: number
+  /** The saved warning window, in days, for the overview's copy. */
+  certWarnDays: number
 }
 
 export const ATTENTION_SHOWN = 8
@@ -460,9 +487,8 @@ export function overview(): Overview {
       .toSorted((a, b) => b.nodes - a.nodes),
     throughput: THROUGHPUT,
     handshake: HANDSHAKE_P95,
-    expiringCerts: all.filter(
-      (node) => Date.parse(node.certExpiresAt) - DEMO_NOW < 14 * 86_400_000
-    ).length,
+    expiringCerts: all.filter(certExpiring).length,
+    certWarnDays: store().settings.certWarnDays,
   }
 }
 
@@ -614,8 +640,13 @@ export function updateNode(
     (key) => JSON.stringify(node[key]) !== JSON.stringify(input[key])
   )
   for (const key of changed) Object.assign(node, { [key]: input[key] })
-  if (node.load !== null && node.sessions !== null)
-    node.load = Math.min(0.99, node.sessions / node.capacity)
+  // Only a new capacity changes the load; the true ratio, never capped.
+  if (
+    changed.includes("capacity") &&
+    node.load !== null &&
+    node.sessions !== null
+  )
+    node.load = node.sessions / node.capacity
   if (changed.length) logEvent(node, `Edited: ${changed.join(", ")}`, now)
   return node
 }
@@ -749,12 +780,13 @@ export function act(
   if (refusal) return { ok: false, refusal }
 
   if (action === "restore") {
-    const { node: back } = s.deleted.get(name)!
+    const { node: back, provisionAt, before } = s.deleted.get(name)!
     s.deleted.delete(name)
     const rankOf = (n: string) => s.rank.get(n) ?? Infinity
     const at = s.nodes.findIndex((n) => rankOf(n.name) > rankOf(name))
     s.nodes.splice(at === -1 ? s.nodes.length : at, 0, back)
     logEvent(back, "Restored", now)
+    if (before) s.before.set(name, before)
     notify(
       name,
       "restored",
@@ -763,14 +795,22 @@ export function act(
       "Back in the fleet as it was.",
       now
     )
+    // Its provisioning picks up where it was: serving now if the deadline passed.
+    if (provisionAt !== undefined) {
+      s.provisioning.set(name, Math.max(provisionAt, now))
+      tick(now)
+    }
     return { ok: true, node: back }
   }
   const live = node!
   if (action === "delete") {
     s.nodes.splice(s.nodes.indexOf(live), 1)
     s.drains.delete(name)
+    const provisionAt = s.provisioning.get(name)
     s.provisioning.delete(name)
-    s.deleted.set(name, { node: live, at: demoIso(now) })
+    const before = s.before.get(name)
+    s.before.delete(name)
+    s.deleted.set(name, { node: live, at: demoIso(now), provisionAt, before })
     if (s.deleted.size > KEEP_DELETED)
       s.deleted.delete(s.deleted.keys().next().value!)
     notify(
@@ -784,7 +824,12 @@ export function act(
     return { ok: true, node: null }
   }
   if (action === "drain") {
-    s.before.set(name, live.sessions)
+    s.before.set(name, {
+      state: live.state,
+      sessions: live.sessions,
+      latencyMs: live.latencyMs,
+      bandwidthMbps: live.bandwidthMbps,
+    })
     live.state = "draining"
     s.drains.set(name, { from: live.sessions ?? 0, at: now })
     logEvent(live, "Drain started", now)
@@ -798,27 +843,34 @@ export function act(
     )
     return { ok: true, node: live }
   }
-  // resume
+  // resume: back to what it was before its drain (a degraded node stays
+  // degraded), so it also serves as the drain's Undo; a node drained
+  // elsewhere (maintenance in the seed) comes back serving.
   s.drains.delete(name)
-  const sessions = s.before.has(name)
-    ? s.before.get(name)!
-    : Math.round(live.capacity * 0.4)
+  const before = s.before.get(name)
   s.before.delete(name)
+  const sessions = before ? before.sessions : Math.round(live.capacity * 0.4)
   Object.assign(live, {
-    state: "serving",
+    state: before?.state ?? "serving",
     sessions,
-    load: sessions === null ? null : Math.min(0.99, sessions / live.capacity),
-    bandwidthMbps: sessions === null ? null : Math.round(sessions * 2.5),
-    latencyMs: live.latencyMs ?? 20,
+    load: sessions === null ? null : sessions / live.capacity,
+    bandwidthMbps: before
+      ? before.bandwidthMbps
+      : sessions === null
+        ? null
+        : Math.round(sessions * 2.5),
+    latencyMs: before ? before.latencyMs : (live.latencyMs ?? 20),
     lastSeenAt: demoIso(now),
   })
   logEvent(live, "Returned to service", now)
   notify(
     name,
     "recovered",
-    "ok",
+    live.state === "degraded" ? "warn" : "ok",
     `${name} is back in service`,
-    "It takes new sessions again.",
+    live.state === "degraded"
+      ? "It takes new sessions again; it is still degraded."
+      : "It takes new sessions again.",
     now
   )
   return { ok: true, node: live }
@@ -952,13 +1004,77 @@ export function markRead(ids?: readonly string[]) {
 
 export const getSettings = () => store().settings
 
-export function saveSettings(input: Partial<PanelSettings>) {
+const KEEP_SETTINGS_REVISIONS = 50
+
+export type SettingsSave =
+  { ok: true; settings: PanelSettings } | { ok: false; message: string }
+
+/**
+ * Save settings against the revision they were read at. Only the fields
+ * that differ from that revision count as the save's edits, so a client
+ * sending its whole form never reverts what someone else saved meanwhile.
+ * An edit to a field someone else changed since is a conflict (409); so is
+ * a revision too old to compare. A body without `revision` sets the fields
+ * it names.
+ */
+export function saveSettings(input: Partial<PanelSettings>): SettingsSave {
   const s = store()
-  s.settings = { ...s.settings, ...input }
-  return s.settings
+  const current = valuesOf(s.settings)
+  const { revision, ...rest } = input
+  const fields = SETTINGS_KEYS.filter((key) => key in rest)
+  let edits = fields
+  if (revision !== undefined) {
+    const base = s.settingsHistory.get(revision)
+    if (!base)
+      return {
+        ok: false,
+        message:
+          "Settings changed since this page read them. Reload to see the latest, then make your changes again.",
+      }
+    edits = fields.filter((key) => rest[key] !== base[key])
+    const clashes = edits.filter(
+      (key) => current[key] !== base[key] && current[key] !== rest[key]
+    )
+    if (clashes.length)
+      return {
+        ok: false,
+        message: `Someone else changed ${clashes.join(", ")} since this page read them. Reload, then make your changes again.`,
+      }
+  }
+  if (!edits.length) return { ok: true, settings: s.settings }
+  const next = { ...current }
+  for (const key of edits) Object.assign(next, { [key]: rest[key] })
+  const nextRevision = s.settings.revision + 1
+  s.settings = { ...next, revision: nextRevision }
+  s.settingsHistory.set(nextRevision, next)
+  s.settingsHistory.delete(nextRevision - KEEP_SETTINGS_REVISIONS)
+  return { ok: true, settings: s.settings }
+}
+
+/** The editable values: every setting but the revision. */
+export type SettingsValues = Omit<PanelSettings, "revision">
+
+const SETTINGS_KEYS = [
+  "probeIntervalSec",
+  "slowAfterMs",
+  "downAfterFailures",
+  "keepProbesDays",
+  "keepEventsDays",
+  "certWarnDays",
+  "alertWebhook",
+  "alertOnDegraded",
+  "autoDrain",
+] as const satisfies readonly (keyof SettingsValues)[]
+
+function valuesOf(settings: PanelSettings): SettingsValues {
+  const { revision: _revision, ...values } = settings
+  void _revision
+  return values
 }
 
 export type PanelSettings = {
+  /** Bumped by every save that changes something; send it back with a save. */
+  revision: number
   probeIntervalSec: number
   slowAfterMs: number
   downAfterFailures: number
@@ -971,6 +1087,7 @@ export type PanelSettings = {
 }
 
 export const DEFAULT_SETTINGS: PanelSettings = {
+  revision: 0,
   probeIntervalSec: 600,
   slowAfterMs: 120,
   downAfterFailures: 3,
@@ -989,8 +1106,8 @@ export function validateSettings(
   const errors: ValidationError[] = []
   const add = (field: string, msg: string) =>
     errors.push({ loc: ["body", field], msg, type: "value_error" })
-  if (input.alertWebhook && !input.alertWebhook.startsWith("https://"))
-    add("alertWebhook", "The webhook must use https://.")
+  const webhook = webhookProblem(input.alertWebhook)
+  if (webhook) add("alertWebhook", webhook)
   if (
     typeof input.keepProbesDays === "number" &&
     typeof input.keepEventsDays === "number" &&
@@ -998,6 +1115,23 @@ export function validateSettings(
   )
     add("keepEventsDays", "Keep history at least as long as probes.")
   return errors
+}
+
+/**
+ * Why a webhook can't be used, or null: empty (no alerts) or an absolute
+ * https:// URL with a host. The settings form mirrors it.
+ */
+export function webhookProblem(value: string | undefined): string | null {
+  if (!value) return null
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return "A full address, such as https:// and a host name."
+  }
+  if (url.protocol !== "https:") return "The webhook must use https://."
+  if (!url.hostname) return "The address needs a host name after https://."
+  return null
 }
 
 /**
@@ -1018,8 +1152,10 @@ export type LiveJob = {
 }
 
 /**
- * Jobs are stateless: the id carries the kind, the target and the start time,
- * so any server process can answer for it. A rollout to ap-south fails at
+ * Jobs are stateless: the id carries the kind, the target, the start time and
+ * the number of nodes it was started on (the live fleet then, so an enrolment
+ * or a delete later never changes its denominator), so any server process
+ * can answer for it. A rollout to ap-south fails at
  * about 70% on purpose. `launchJob` is the route's entry: it refuses a second
  * job while one runs and remembers the job for the history.
  */
@@ -1042,7 +1178,8 @@ export function startJob(
       type: "value_error",
     })
   if (errors.length) return errors
-  return jobAt(`live.${kind}.${target}.${now}`, now)!
+  const total = storeNodes().filter((node) => node.region === target).length
+  return jobAt(`live.${kind}.${target}.${now}.${total}`, now)!
 }
 
 /** Start a job for real: 422 errors, a 409 message, or the job. */
@@ -1065,13 +1202,18 @@ const isLive = (job: LiveJob) =>
   job.state === "queued" || job.state === "running"
 
 function naturalJob(id: string, now: number): LiveJob | null {
-  const [prefix, kind, target, started] = id.split(".")
+  const [prefix, kind, target, started, count, ...extra] = id.split(".")
   const start = Number(started)
   if (prefix !== "live" || !(kind in JOB_KINDS) || !Number.isFinite(start))
     return null
   const region = REGIONS.find((r) => r.id === target)
-  if (!region) return null
-  const total = NODES.filter((node) => node.region === region.id).length
+  if (!region || extra.length) return null
+  // The count it started on; an id without one (older) counts the seed.
+  const total =
+    count === undefined
+      ? NODES.filter((node) => node.region === region.id).length
+      : Number(count)
+  if (!Number.isInteger(total) || total < 0) return null
   const seconds = JOB_KINDS[kind as JobKind].seconds
   const elapsed = Math.max(0, (now - start) / 1000)
   const queuedFor = 1.5

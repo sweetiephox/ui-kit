@@ -28,6 +28,11 @@ const nextConfig: NextConfig = {
   // renders per request, so the standalone server needs those files too.
   ...(existsSync("components/docs")
     ? {
+        // The showcase is a demo: it runs in production mode (`npm run serve`,
+        // e2e) with no access proxy, so it trusts every client
+        // (lib/proxy-trust.ts). A panel never has this; without PROXY_SECRET
+        // a production panel refuses every request.
+        env: { KIT_DEMO_MODE: "1" },
         outputFileTracingIncludes: {
           "/**": [
             "./components/**/*",

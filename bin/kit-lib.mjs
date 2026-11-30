@@ -17,6 +17,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -29,6 +30,8 @@ export const MANIFEST = "kit.manifest.json"
 export const VERSION_FILE = "KIT_VERSION"
 export const CHANGELOG = "CHANGELOG.md"
 export const LOCK = ".kit/lock.json"
+/** bin/new-panel's in-progress record: present only while a run is unfinished. */
+export const PENDING = ".kit/new-panel.json"
 
 /** The kit checkout these scripts live in. */
 export const KIT_DIR = join(dirname(fileURLToPath(import.meta.url)), "..")
@@ -46,8 +49,12 @@ export const STATUSES = [
   "unchanged",
 ]
 
-/** Statuses that make kit-diff exit non-zero: the panel drifted from the kit. */
-export const DRIFT = new Set(["local-edit", "conflict", "collision"])
+/**
+ * Statuses that make kit-diff exit non-zero: the panel drifted from the kit.
+ * `missing` is a kit file the panel deleted (not `removed-in-kit`, which the
+ * kit dropped): the panel no longer has what its lock says it was given.
+ */
+export const DRIFT = new Set(["local-edit", "conflict", "collision", "missing"])
 
 /** The suffix of the side file kit-sync writes the kit's version to. */
 export const SIDE = ".kit"
@@ -388,21 +395,49 @@ function readPanel(panelDir, path) {
   return readFileSync(file)
 }
 
-/** Create the parent dirs of `path` one by one, never through a symlink. */
-function mkParents(panelDir, path) {
+/**
+ * Create the parent dirs of `path` one by one, never through a symlink. Each
+ * directory it creates is pushed to `made` (for a rollback).
+ */
+function mkParents(panelDir, path, made = []) {
   const segs = path.split("/").slice(0, -1)
   for (let i = 1; i <= segs.length; i++) {
     const dir = safePath(panelDir, segs.slice(0, i).join("/"))
-    if (!existsSync(dir)) mkdirSync(dir)
+    if (!existsSync(dir)) {
+      mkdirSync(dir)
+      made.push(dir)
+    }
   }
+}
+
+/**
+ * Check a destination before anything is written: a safe path (safePath)
+ * where nothing but a regular file, or nothing at all, exists. A directory,
+ * socket or other special file at the final component is refused, so a plan
+ * never fails half-way at its rename.
+ */
+function checkDestination(panelDir, path) {
+  const file = safePath(panelDir, path)
+  let st
+  try {
+    st = lstatSync(file)
+  } catch (err) {
+    if (err.code === "ENOENT") return file
+    throw err
+  }
+  if (!st.isFile())
+    throw new KitError(
+      `refusing path ${JSON.stringify(path)}: a ${st.isDirectory() ? "directory" : "non-regular file"} is in the way`
+    )
+  return file
 }
 
 /**
  * Write `buf` to a temp file next to `path` (created exclusively, so not
  * through a link) and return the temp file's name; `commitStaged` renames it.
  */
-function stage(panelDir, path, buf) {
-  mkParents(panelDir, path)
+function stage(panelDir, path, buf, made = []) {
+  mkParents(panelDir, path, made)
   const file = safePath(panelDir, path)
   const tmp = join(
     dirname(file),
@@ -426,7 +461,7 @@ function commitStaged({ path, file, tmp }, panelDir) {
 }
 
 function writePanel(panelDir, path, buf) {
-  commitStaged(stage(panelDir, path, buf), panelDir)
+  applyPlan(panelDir, { writes: [{ path, buf }], deletes: [], lock: null })
 }
 
 /** Read a panel file (null if absent) through safePath. */
@@ -435,31 +470,92 @@ export const readPanelFile = readPanel
 /** Write a panel file through safePath, via a temp file and a rename. */
 export const writePanelFile = writePanel
 
-function unlinkPanel(panelDir, path) {
-  const file = safePath(panelDir, path)
-  if (existsSync(file)) unlinkSync(file)
+/** A regular file's content and mode, for putting it back; null if absent. */
+function snapshot(file) {
+  try {
+    const st = lstatSync(file)
+    if (!st.isFile()) return null
+    return { buf: readFileSync(file), mode: st.mode & 0o7777 }
+  } catch (err) {
+    if (err.code === "ENOENT") return null
+    throw err
+  }
+}
+
+function putBack(file, prev) {
+  if (prev === null) {
+    rmSync(file, { force: true })
+    return
+  }
+  writeFileSync(file, prev.buf)
+  chmodSync(file, prev.mode)
 }
 
 /**
- * Apply a plan of writes and deletes. Every write is staged to a temp file
- * first; if any staging fails, the temp files are removed and nothing in the
- * panel has changed. Then the renames, the deletes, and the lock last.
+ * Apply a plan of writes and deletes. Every destination is checked first
+ * (safe path, nothing but a regular file in the way, no path written twice),
+ * then every write is staged to a temp file; if any of that fails, the temp
+ * files and the directories made for them are removed and nothing in the
+ * panel has changed. Then the renames, the deletes, and the lock last. If a
+ * rename or delete fails, the ones already done are rolled back (each file's
+ * earlier content restored, new files removed) before the error is thrown.
  */
 function applyPlan(panelDir, { writes, deletes, lock }) {
-  for (const w of writes) safePath(panelDir, w.path)
-  for (const d of deletes) safePath(panelDir, d)
+  const all = lock ? [...writes, { path: LOCK, buf: lockText(lock) }] : writes
+  const seen = new Set()
+  for (const w of all) {
+    if (seen.has(w.path))
+      throw new KitError(`the plan writes ${JSON.stringify(w.path)} twice`)
+    seen.add(w.path)
+    checkDestination(panelDir, w.path)
+  }
+  for (const d of deletes) {
+    if (seen.has(d))
+      throw new KitError(`the plan writes and deletes ${JSON.stringify(d)}`)
+    checkDestination(panelDir, d)
+  }
+  const made = []
   const staged = []
+  const undo = []
   try {
-    for (const w of writes) staged.push(stage(panelDir, w.path, w.buf))
-    if (lock) staged.push(stage(panelDir, LOCK, lockText(lock)))
+    for (const w of all) staged.push(stage(panelDir, w.path, w.buf, made))
+    const lockStaged = lock ? staged[staged.length - 1] : null
+    for (const s of staged) {
+      if (s === lockStaged) continue
+      const prev = snapshot(s.file)
+      commitStaged(s, panelDir)
+      s.done = true
+      undo.push(() => putBack(s.file, prev))
+    }
+    for (const d of deletes) {
+      const file = safePath(panelDir, d)
+      const prev = snapshot(file)
+      if (prev === null) continue
+      unlinkSync(file)
+      undo.push(() => putBack(file, prev))
+    }
+    if (lockStaged) {
+      commitStaged(lockStaged, panelDir)
+      lockStaged.done = true
+    }
   } catch (err) {
-    for (const s of staged) rmSync(s.tmp, { force: true })
+    for (const s of staged) if (!s.done) rmSync(s.tmp, { force: true })
+    for (const step of undo.reverse()) {
+      try {
+        step()
+      } catch {
+        // best effort: report the original error
+      }
+    }
+    for (const dir of made.reverse()) {
+      try {
+        rmdirSync(dir)
+      } catch {
+        // not empty (something else is there now): leave it
+      }
+    }
     throw err
   }
-  const lockStaged = lock ? staged.pop() : null
-  for (const s of staged) commitStaged(s, panelDir)
-  for (const d of deletes) unlinkPanel(panelDir, d)
-  if (lockStaged) commitStaged(lockStaged, panelDir)
 }
 
 const HEX = /^[0-9a-f]+$/
@@ -588,26 +684,17 @@ export function install({
  * kit-sync never look at them. Refuses, writing nothing, when any of them
  * already exists in the panel.
  */
-export function installExample({ kitDir = KIT_DIR, panelDir, name }) {
+export function installExample({
+  kitDir = KIT_DIR,
+  panelDir,
+  name,
+  resume = false,
+}) {
   const lockPath = safePath(panelDir, LOCK)
   const ref = existsSync(lockPath) ? readLock(panelDir).commit : "HEAD"
   const kit = kitAt(kitDir, ref)
-  const examples = kit.manifest.examples ?? {}
-  const files = Object.hasOwn(examples, name) ? examples[name] : null
-  if (!files)
-    throw new KitError(
-      `the kit has no example ${JSON.stringify(name)}${
-        Object.keys(examples).length
-          ? `; it has: ${Object.keys(examples).join(", ")}`
-          : ""
-      }`
-    )
+  const files = exampleFiles(kit, name)
   const paths = Object.keys(files).sort()
-  const taken = paths.filter((path) => hasFile(panelDir, path))
-  if (taken.length)
-    throw new KitError(
-      `example ${name} not copied: the panel already has ${taken.join(", ")}`
-    )
   const blobs = readBlobs(
     kitDir,
     kit.commit,
@@ -621,8 +708,135 @@ export function installExample({ kitDir = KIT_DIR, panelDir, name }) {
       )
     return { path, buf }
   })
-  applyPlan(panelDir, { writes, deletes: [], lock: null })
+  // On a resumed new-panel run a file this example already wrote, byte for
+  // byte, is not "taken".
+  const taken = writes.filter(({ path, buf }) => {
+    const have = readPanel(panelDir, path)
+    return have !== null && !(resume && have.equals(buf))
+  })
+  if (taken.length)
+    throw new KitError(
+      `example ${name} not copied: the panel already has ${taken.map((w) => w.path).join(", ")}`
+    )
+  applyPlan(panelDir, {
+    writes: writes.filter(({ path }) => readPanel(panelDir, path) === null),
+    deletes: [],
+    lock: null,
+  })
   return { kit, paths }
+}
+
+/** An example's files (manifest `examples`), or a KitError naming the known ones. */
+function exampleFiles(kit, name) {
+  const examples = kit.manifest.examples ?? {}
+  const files = Object.hasOwn(examples, name) ? examples[name] : null
+  if (!files)
+    throw new KitError(
+      `the kit has no example ${JSON.stringify(name)}${
+        Object.keys(examples).length
+          ? `; it has: ${Object.keys(examples).join(", ")}`
+          : ""
+      }`
+    )
+  return files
+}
+
+// ── new-panel's run record (bin/kit-new-panel.mjs) ───────────────────────
+
+/** The steps of bin/new-panel, in order. */
+export const NEW_PANEL_STEPS = ["install", "packages", "example"]
+
+/** The unfinished run's record, or null. */
+export function readPending(panelDir) {
+  const buf = readPanel(panelDir, PENDING)
+  if (buf === null) return null
+  let p
+  try {
+    p = JSON.parse(buf.toString("utf8"))
+  } catch (err) {
+    throw new KitError(`${PENDING} is not valid JSON: ${err.message}`)
+  }
+  if (
+    !p ||
+    typeof p.commit !== "string" ||
+    !HEX.test(p.commit) ||
+    typeof p.name !== "string" ||
+    typeof p.port !== "string" ||
+    !(p.example === null || typeof p.example === "string") ||
+    !Array.isArray(p.done)
+  )
+    throw new KitError(`${PENDING} is malformed; delete it to start over`)
+  return p
+}
+
+/**
+ * Start bin/new-panel, or resume an unfinished run of it.
+ *
+ * A fresh run checks everything it can before writing anything: the kit's
+ * manifest at HEAD, the example (it exists, none of its files is in the
+ * panel), and every destination (a safe path with nothing but a regular file
+ * in the way). Then it writes `.kit/new-panel.json`, the run record (the
+ * commit, the arguments, the steps done), which stays until the last step
+ * finishes. A run that finds the record resumes against the record's commit
+ * with the same arguments; a panel with a lock and no record is a finished
+ * panel (kit-sync updates it).
+ */
+export function beginNewPanel({
+  kitDir = KIT_DIR,
+  panelDir,
+  name,
+  port,
+  example = null,
+}) {
+  const want = { name, port: String(port), example: example ?? null }
+  const pending = readPending(panelDir)
+  if (pending) {
+    for (const key of Object.keys(want))
+      if (pending[key] !== want[key])
+        throw new KitError(
+          `${panelDir} has an unfinished new-panel run with ${key} ${JSON.stringify(pending[key])}, not ${JSON.stringify(want[key])}. Run it again with the same arguments to finish it.`
+        )
+    if (!hasCommit(kitDir, pending.commit))
+      throw new KitError(
+        `the unfinished new-panel run used kit commit ${pending.commit.slice(0, 7)}, which this kit checkout does not have`
+      )
+    return { ...pending, resumed: true }
+  }
+  if (existsSync(safePath(panelDir, LOCK)))
+    throw new KitError(
+      `${panelDir} already has ${LOCK}: update it with bin/kit-sync.mjs, not new-panel.`
+    )
+  const kit = kitAt(kitDir, "HEAD")
+  const paths = [...Object.keys(kit.manifest.files), LOCK, PENDING]
+  if (want.example) {
+    const files = exampleFiles(kit, want.example)
+    const taken = Object.keys(files)
+      .sort()
+      .filter((path) => hasFile(panelDir, path))
+    if (taken.length)
+      throw new KitError(
+        `example ${want.example} not copied: the panel already has ${taken.join(", ")}`
+      )
+    paths.push(...Object.keys(files))
+  }
+  for (const path of [...(kit.manifest.remove ?? [])]) checkDestination(panelDir, path)
+  for (const path of paths) checkDestination(panelDir, path)
+  const record = { commit: kit.commit, version: kit.version, ...want, done: [] }
+  writePanel(panelDir, PENDING, JSON.stringify(record, null, 2) + "\n")
+  return { ...record, resumed: false }
+}
+
+/** Record a finished step in the run record. */
+export function markNewPanelStep(panelDir, step) {
+  const pending = readPending(panelDir)
+  if (!pending) throw new KitError(`${PENDING} is gone`)
+  if (!pending.done.includes(step)) pending.done.push(step)
+  writePanel(panelDir, PENDING, JSON.stringify(pending, null, 2) + "\n")
+}
+
+/** The run is complete: remove its record. */
+export function finishNewPanel(panelDir) {
+  applyPlan(panelDir, { writes: [], deletes: [PENDING], lock: null })
 }
 
 // ── diff ─────────────────────────────────────────────────────────────────
@@ -891,10 +1105,9 @@ export function sync({
   }
   const writes = []
   const deletes = []
-  const side = (path, buf, reason) => {
-    writes.push({ path: path + SIDE, buf })
-    report.sideFiles.push({ path, side: path + SIDE, reason })
-  }
+  // Side files are placed once every other write is known (sideFileNames).
+  const sides = []
+  const side = (path, buf, reason) => sides.push({ path, buf, reason })
   // Merge bases: each conflicting file as the lock's commit had it.
   const conflicts = d.files
     .filter((f) => f.status === "conflict")
@@ -991,6 +1204,33 @@ export function sync({
   // Scaffold entries carry over, but never over an entry set above.
   for (const [path, e] of Object.entries(lock.files))
     if (e.class === "scaffold" && !(path in files)) files[path] = e
+  // Side files never land on a path the plan, the kit or the lock uses.
+  const reserved = new Set([
+    ...writes.map((w) => w.path),
+    ...deletes,
+    ...Object.keys(kit.manifest.files),
+    ...Object.keys(lock.files),
+    LOCK,
+    PENDING,
+  ])
+  for (const s of sideFileNames(panelDir, sides, reserved)) {
+    if (!s.reused) writes.push({ path: s.side, buf: s.buf })
+    report.sideFiles.push({
+      path: s.path,
+      side: s.side,
+      reason: s.reason,
+      ...(s.reused ? { reused: true } : {}),
+      ...(s.taken ? { taken: s.taken } : {}),
+    })
+  }
+  // Everything else that can fail runs before the first write: a sync that
+  // stops with an error leaves every panel file and the lock as they were.
+  report.packages = packageChanges(panelDir, kit.manifest)
+  report.changelog = changelogBetween(
+    kit.changelog,
+    d.from.version,
+    kit.version
+  )
   applyPlan(panelDir, {
     writes,
     deletes,
@@ -1001,13 +1241,247 @@ export function sync({
       files,
     },
   })
-  report.packages = packageChanges(panelDir, kit.manifest)
-  report.changelog = changelogBetween(
-    kit.changelog,
-    d.from.version,
-    kit.version
-  )
   return report
+}
+
+/**
+ * Where each side file goes: `<path>.kit`, unless the panel already has a
+ * different file there (its own, or a half-resolved earlier conflict) or the
+ * name is reserved (written, deleted, or owned by the kit or the lock); then
+ * `<path>.2.kit`, `<path>.3.kit`, … A side file whose name already holds
+ * exactly the kit's content is reused, not rewritten. Never overwrites a
+ * panel file; a symlink on the way is an error (KitError), as everywhere.
+ * Each result names the paths it skipped (`taken`).
+ */
+export function sideFileNames(panelDir, sides, reserved = new Set()) {
+  const used = new Set(reserved)
+  return sides.map(({ path, buf, reason }) => {
+    const taken = []
+    for (let n = 1; n <= 50; n++) {
+      const name = n === 1 ? path + SIDE : `${path}.${n}${SIDE}`
+      if (used.has(name)) {
+        taken.push(name)
+        continue
+      }
+      // A link anywhere on the path stops the sync (safePath), as for any
+      // other path; a directory or special file there only takes the name.
+      const file = safePath(panelDir, name)
+      let existing = null
+      try {
+        const st = lstatSync(file)
+        if (!st.isFile()) {
+          taken.push(name)
+          continue
+        }
+        existing = readFileSync(file)
+      } catch (err) {
+        if (err.code !== "ENOENT") throw err
+      }
+      if (existing !== null && !existing.equals(buf)) {
+        taken.push(name)
+        continue
+      }
+      used.add(name)
+      return {
+        path,
+        side: name,
+        reason,
+        buf,
+        ...(existing !== null ? { reused: true } : {}),
+        ...(taken.length ? { taken } : {}),
+      }
+    }
+    throw new KitError(
+      `no free name for the kit's copy of ${path}: ${path}${SIDE} and the next 49 are taken`
+    )
+  })
+}
+
+// ── release check (bin/release-check.mjs, docs/releasing.md) ─────────────
+
+const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/
+const ENTRY = /^## (\S+) — (\d{4}-\d{2}-\d{2})\s*$/
+
+/**
+ * Does a release agree with itself? Reads the kit at a commit (the tag's, or
+ * HEAD when `tag` is omitted), never the working tree, and checks:
+ * `KIT_VERSION`, `package.json` and `package-lock.json` (top and root
+ * package) carry one version X.Y.Z; the newest CHANGELOG entry is
+ * `## X.Y.Z — YYYY-MM-DD`, above an older version, with `### Migration` for
+ * a major; the manifest is valid. With `tag` (vX.Y.Z): the tag exists, is
+ * that version, and is on `branch` (default main) when the kit has it. With
+ * `remote`: the remote has the tag, at the same commit. Without `tag`: the
+ * work tree is clean, and the tag for the version (if made) is on HEAD.
+ * Returns { version, commit, problems, notes }: a release is good when
+ * `problems` is empty.
+ *
+ * @param {{ kitDir?: string, tag?: string, remote?: string, branch?: string }} options
+ */
+export function releaseCheck({
+  kitDir = KIT_DIR,
+  tag,
+  remote,
+  branch = "main",
+}) {
+  const problems = []
+  const notes = []
+  if (tag !== undefined && !/^v\d+\.\d+\.\d+$/.test(tag))
+    throw new KitError(`the tag must be vX.Y.Z, not ${JSON.stringify(tag)}`)
+  const ref = tag === undefined ? "HEAD" : `refs/tags/${tag}`
+  if (
+    tag !== undefined &&
+    !gitOk(kitDir, ["rev-parse", "--verify", "--quiet", ref])
+  )
+    throw new KitError(`the kit has no tag ${tag}`)
+  const commit = resolveCommit(kitDir, ref)
+  const at = commit.slice(0, 7)
+  const files = readBlobs(kitDir, commit, [
+    VERSION_FILE,
+    "package.json",
+    "package-lock.json",
+    CHANGELOG,
+  ])
+  const text = (path) => files.get(path)?.toString("utf8") ?? null
+  const json = (path) => {
+    const t = text(path)
+    if (t === null) return null
+    try {
+      return JSON.parse(t)
+    } catch (err) {
+      problems.push(`${path} at ${at} is not valid JSON: ${err.message}`)
+      return null
+    }
+  }
+
+  const version = text(VERSION_FILE)?.trim() ?? null
+  if (version === null) problems.push(`${VERSION_FILE} is missing at ${at}`)
+  else if (!SEMVER.test(version))
+    problems.push(`${VERSION_FILE} is ${JSON.stringify(version)}, not X.Y.Z`)
+
+  const pkg = json("package.json")
+  if (pkg && pkg.version !== version)
+    problems.push(
+      `package.json version is ${JSON.stringify(pkg.version)}, ${VERSION_FILE} is ${JSON.stringify(version)}`
+    )
+  const lockfile = json("package-lock.json")
+  if (lockfile) {
+    if (lockfile.version !== version)
+      problems.push(
+        `package-lock.json version is ${JSON.stringify(lockfile.version)}, not ${JSON.stringify(version)} (npm install updates it)`
+      )
+    const rootPkg = lockfile.packages?.[""]
+    if (rootPkg && rootPkg.version !== version)
+      problems.push(
+        `package-lock.json packages[""].version is ${JSON.stringify(rootPkg.version)}, not ${JSON.stringify(version)}`
+      )
+  }
+
+  const log = text(CHANGELOG)
+  if (log === null) problems.push(`${CHANGELOG} is missing at ${at}`)
+  else {
+    const heads = log
+      .split("\n")
+      .map((line, i) => ({ line, i }))
+      .filter(({ line }) => line.startsWith("## "))
+    const top = heads[0] ? ENTRY.exec(heads[0].line) : null
+    if (!top)
+      problems.push(
+        `the newest ${CHANGELOG} entry must be "## X.Y.Z — YYYY-MM-DD", not ${JSON.stringify(heads[0]?.line ?? "(none)")}`
+      )
+    else {
+      if (top[1] !== version)
+        problems.push(
+          `the newest ${CHANGELOG} entry is ${top[1]}, ${VERSION_FILE} is ${version}`
+        )
+      const day = new Date(`${top[2]}T00:00:00Z`)
+      if (
+        Number.isNaN(day.getTime()) ||
+        day.toISOString().slice(0, 10) !== top[2]
+      )
+        problems.push(`the newest ${CHANGELOG} entry has no real date: ${top[2]}`)
+      const prev = heads[1] ? ENTRY.exec(heads[1].line) : null
+      if (prev && SEMVER.test(top[1]) && SEMVER.test(prev[1])) {
+        if (compareVersions(top[1], prev[1]) <= 0)
+          problems.push(
+            `${CHANGELOG}: ${top[1]} is not newer than the entry below it, ${prev[1]}`
+          )
+        const body = log
+          .split("\n")
+          .slice(heads[0].i + 1, heads[1].i)
+          .join("\n")
+        if (
+          Number(SEMVER.exec(top[1])[1]) > Number(SEMVER.exec(prev[1])[1]) &&
+          !/^### Migration\b/m.test(body)
+        )
+          problems.push(
+            `${CHANGELOG}: ${top[1]} is a major release without a "### Migration" section`
+          )
+      }
+    }
+  }
+
+  try {
+    kitAt(kitDir, commit)
+  } catch (err) {
+    if (!(err instanceof KitError)) throw err
+    problems.push(err.message)
+  }
+
+  const want = version && SEMVER.test(version) ? `v${version}` : null
+  if (tag !== undefined) {
+    if (want && tag !== want)
+      problems.push(`tag ${tag} has ${VERSION_FILE} ${version}`)
+    if (gitOk(kitDir, ["rev-parse", "--verify", "--quiet", branch])) {
+      if (!gitOk(kitDir, ["merge-base", "--is-ancestor", commit, branch]))
+        problems.push(`tag ${tag} (${at}) is not on ${branch}`)
+    } else notes.push(`no local branch ${branch}: not checked that the tag is on it`)
+  } else {
+    if (isDirty(kitDir))
+      problems.push("the work tree has uncommitted changes")
+    if (want) {
+      const tagged = spawnSync(
+        "git",
+        ["rev-parse", "--verify", "--quiet", `refs/tags/${want}^{commit}`],
+        { cwd: kitDir, encoding: "utf8" }
+      )
+      if (tagged.status !== 0)
+        notes.push(`${want} is not tagged yet: tag this commit (${at}) after the checks pass`)
+      else if (tagged.stdout.trim() !== commit)
+        problems.push(
+          `${want} already exists at ${tagged.stdout.trim().slice(0, 7)}, not HEAD (${at}): bump the version for a new release`
+        )
+    }
+  }
+
+  if (remote !== undefined) {
+    const name = tag ?? want
+    if (!name) problems.push("no version to look up on the remote")
+    else {
+      const r = spawnSync(
+        "git",
+        ["ls-remote", "--tags", remote, `refs/tags/${name}`, `refs/tags/${name}^{}`],
+        { cwd: kitDir, encoding: "utf8" }
+      )
+      if (r.status !== 0)
+        problems.push(`git ls-remote ${remote} failed: ${r.stderr.trim()}`)
+      else {
+        const refs = Object.fromEntries(
+          r.stdout
+            .trim()
+            .split("\n")
+            .filter(Boolean)
+            .map((l) => l.split("\t").reverse())
+        )
+        const there = refs[`refs/tags/${name}^{}`] ?? refs[`refs/tags/${name}`]
+        if (!there) problems.push(`${remote} has no tag ${name}: push it (git push ${remote} ${name})`)
+        else if (there !== commit)
+          problems.push(
+            `${remote}'s ${name} is ${there.slice(0, 7)}, not ${at}`
+          )
+      }
+    }
+  }
+  return { version, commit, tag: tag ?? null, problems, notes }
 }
 
 // ── CLI helpers ──────────────────────────────────────────────────────────

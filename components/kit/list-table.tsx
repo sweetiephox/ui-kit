@@ -27,6 +27,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import {
+  shownFromOf,
   useColumnVisibility,
   type ColumnOption,
 } from "@/hooks/use-column-visibility"
@@ -39,7 +40,9 @@ import { SortHead } from "@/components/kit/sort-head"
 export type ListColumn<T> = {
   id: string
   header: React.ReactNode
-  cell: (row: T, ctx: { index: number }) => React.ReactNode
+  /** `ctx.stale`: the row is from a previous result (ListTable `stale`):
+   *  render no live actions (disable a RowMenu's mutating items). */
+  cell: (row: T, ctx: { index: number; stale: boolean }) => React.ReactNode
   align?: "start" | "end"
   /** On th and td: widths and responsive hiding, e.g. "hidden lg:table-cell". */
   className?: string
@@ -60,7 +63,14 @@ export function listColumnOptions<T>(columns: ListColumn<T>[]): ColumnOption[] {
       column.label ??
       (typeof column.header === "string" ? column.header : undefined)
     return label
-      ? [{ id: column.id, label, hideable: column.hideable !== false }]
+      ? [
+          {
+            id: column.id,
+            label,
+            hideable: column.hideable !== false,
+            shownFrom: shownFromOf(column.className),
+          },
+        ]
       : []
   })
 }
@@ -103,6 +113,13 @@ function nextSort(
  *   change that clears it says so ("Selection cleared: filter changed").
  * - `loading` with rows (a new filter's page on its way) dims the rows and
  *   marks them busy: say "Searching…" in the toolbar's count meanwhile.
+ * - `stale`: the rows on screen answer another query than the current one
+ *   (another filter, sort or page on its way, or its request failed). Row
+ *   checkboxes and "select all" are disabled, `rowEvents` aren't attached,
+ *   and cells get `ctx.stale` to disable their actions, so nothing can be
+ *   selected or changed from a result that is no longer the one asked for.
+ *   A selection already made stays (cross-page selection within the same
+ *   filters), and so does the BulkBar.
  * - `sortOptions` adds a Sort select where `mobileRow` takes over (phones
  *   have no column headers to click).
  * - `rowEvents` spreads handlers on each row (table row and phone item):
@@ -141,6 +158,7 @@ export function ListTable<T>({
   bulkBusy = false,
   sortOptions,
   rowEvents,
+  stale = false,
   id,
   className,
 }: {
@@ -153,7 +171,9 @@ export function ListTable<T>({
   bulkBusy?: boolean
   /** The phone Sort select's choices (`sort` values, e.g. "-sessions"). */
   sortOptions?: { value: string; label: string }[]
-  /** Handlers for each row, e.g. `rowMenuOpeners(...)`. */
+  /** The rows are a previous query's answer (see above); default false. */
+  stale?: boolean
+  /** Handlers for each row, e.g. `rowMenuOpeners(...)`; not attached while `stale`. */
   rowEvents?: (
     row: T
   ) => Pick<React.HTMLAttributes<HTMLElement>, "onContextMenu" | "onKeyDown">
@@ -284,7 +304,11 @@ export function ListTable<T>({
             <TableHeader>
               <TableRow>
                 {selection ? (
-                  <SelectHead selection={selection} pageIds={pageIds} />
+                  <SelectHead
+                    selection={selection}
+                    pageIds={pageIds}
+                    disabled={stale}
+                  />
                 ) : null}
                 {shown.map((column) => (
                   <SortHead
@@ -333,7 +357,7 @@ export function ListTable<T>({
               rows.map((row, index) => (
                 <TableRow
                   key={pageIds[index]}
-                  {...rowEvents?.(row)}
+                  {...(stale ? undefined : rowEvents?.(row))}
                   data-state={
                     selection?.isSelected(pageIds[index])
                       ? "selected"
@@ -352,6 +376,7 @@ export function ListTable<T>({
                       id={pageIds[index]}
                       order={pageIds}
                       label={selectLabel?.(row) ?? "Select row"}
+                      disabled={stale}
                     />
                   ) : null}
                   {shown.map((column, at) => (
@@ -368,7 +393,7 @@ export function ListTable<T>({
                           label={rowLabel?.(row) ?? "Open row"}
                         />
                       ) : null}
-                      {column.cell(row, { index })}
+                      {column.cell(row, { index, stale })}
                     </TableCell>
                   ))}
                 </TableRow>
@@ -394,6 +419,7 @@ export function ListTable<T>({
               <SelectAllCheckbox
                 selection={selection}
                 pageIds={pageIds}
+                disabled={stale}
                 className="pointer-coarse:after:-inset-x-3.5 pointer-coarse:after:-inset-y-3.5"
               />
               Select all on page
@@ -419,7 +445,7 @@ export function ListTable<T>({
               {rows.map((row, index) => (
                 <li
                   key={pageIds[index]}
-                  {...rowEvents?.(row)}
+                  {...(stale ? undefined : rowEvents?.(row))}
                   data-state={
                     selection?.isSelected(pageIds[index])
                       ? "selected"
@@ -442,6 +468,7 @@ export function ListTable<T>({
                         id={pageIds[index]}
                         order={pageIds}
                         label={selectLabel?.(row) ?? "Select row"}
+                        disabled={stale}
                       />
                     </span>
                   ) : null}

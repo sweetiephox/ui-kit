@@ -9,6 +9,7 @@
  * the day's fires; everything else works on fires.
  */
 
+import { dayParts } from "@/components/kit/date-field-days"
 import type { Tone } from "@/components/kit/status-badge"
 
 export const DAY_MINUTES = 1440
@@ -49,7 +50,11 @@ export type Cron = {
   days: ReadonlySet<number>
   months: ReadonlySet<number>
   weekdays: ReadonlySet<number>
-  /** dom / dow were `*`: cron ORs the two only when both are restricted. */
+  /**
+   * dom / dow start with `*` (`*`, `*\/2`): cron ORs the two day fields only
+   * when neither does; otherwise a day must match both sets. A stepped
+   * `*\/2` still restricts its set, so the sets are always tested.
+   */
   anyDay: boolean
   anyWeekday: boolean
 }
@@ -142,9 +147,10 @@ export function cronOnDay(cron: Cron, day: string): boolean {
   if (!cron.months.has(date.getUTCMonth() + 1)) return false
   const dom = cron.days.has(date.getUTCDate())
   const dow = cron.weekdays.has(date.getUTCDay())
-  if (cron.anyDay && cron.anyWeekday) return true
-  if (cron.anyDay) return dow
-  if (cron.anyWeekday) return dom
+  // Vixie cron: a `*`-started field (plain or stepped) ANDs with the other;
+  // two restricted fields OR. A plain `*` set holds every value, so testing
+  // it is the same as skipping it.
+  if (cron.anyDay || cron.anyWeekday) return dom && dow
   return dom || dow
 }
 
@@ -202,9 +208,14 @@ export function expandDay(items: readonly ScheduleItem[], day: string): Fire[] {
     if (cron)
       for (const minute of cronMinutes(cron, day))
         push(`${day}T${clock(minute)}:00Z`)
-    for (const at of item.at ?? [])
-      if (at.slice(0, 10) === day)
-        push(new Date(at).toISOString().replace(".000Z", "Z"))
+    // The instant first, then its UTC day: `2026-11-01T23:30:00-02:00` fires
+    // on 2 November (01:30Z). An unparseable time is skipped.
+    for (const at of item.at ?? []) {
+      const instant = new Date(at)
+      if (Number.isNaN(instant.getTime())) continue
+      const iso = instant.toISOString()
+      if (iso.slice(0, 10) === day) push(iso.replace(".000Z", "Z"))
+    }
   }
   return fires.sort(
     (a, b) => a.at.localeCompare(b.at) || a.itemId.localeCompare(b.itemId)
@@ -432,9 +443,8 @@ export function shiftDay(day: string, days: number): string {
   return date.toISOString().slice(0, 10)
 }
 
-export const isDay = (value: string) =>
-  /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-  !Number.isNaN(new Date(`${value}T00:00:00Z`).getTime())
+/** A real calendar day, `YYYY-MM-DD` exactly (not 2026-02-31). */
+export const isDay = (value: string) => dayParts(value) !== null
 
 const MONTH_SHORT = MONTHS.map((m) => m[0].toUpperCase() + m.slice(1))
 

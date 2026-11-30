@@ -37,7 +37,10 @@ prints the `npm uninstall` line for any the panel still has.
 - Every version has a `CHANGELOG.md` entry, `## X.Y.Z — YYYY-MM-DD`, newest first. A major
   entry has a `### Migration` section: what each panel must change, file by file.
 - A release is the commit that bumps the version and adds the entry, tagged `vX.Y.Z` on
-  `main`. Panels sync to tags.
+  `main`. Panels sync to tags, and a panel's drift check clones the tag its lock names, so
+  the tag must be pushed. `bin/release-check.mjs` checks that tag, `KIT_VERSION`,
+  `package.json`, `package-lock.json` and `CHANGELOG.md` agree, before and after tagging
+  ([releasing.md](releasing.md)).
 
 ## The lock
 
@@ -91,8 +94,10 @@ panel's file there is already the kit's, the status is `unchanged` and `kit-sync
 It also lists **scaffold files whose template changed** since the lock's commit, without a
 status: the panel owns them, so they are information, not drift.
 
-Exit status: **1** when any file is `local-edit`, `conflict` or `collision` (the panel drifted; CI fails
-on it), **2** on an error (no lock, unknown tag), else 0. `--json` prints the whole result
+Exit status: **1** when any file is `local-edit`, `conflict`, `collision` or `missing` (the
+panel drifted from what its lock says it was given; CI fails on it, so deleting a kit file
+can't pass the drift check), **2** on an error (no lock, unknown tag), else 0. A file the kit
+dropped (`removed-in-kit`) is not drift. `--json` prints the whole result
 (every file with its three hashes, the summary, the scaffold list). Unchanged files are only
 listed with `--all`.
 
@@ -124,7 +129,12 @@ unless `--allow-downgrade`.
 | scaffold files     | never changed; the ones whose template changed are listed to look at (`was-kit` for a former kit file)                                                                                                                                                                                                                                                                                                                        |
 
 **`<path>.kit` side files.** Where `kit-sync` can't put the kit's file in place without
-destroying the panel's, it writes the kit's version next to it and exits 1. To resolve: compare
+destroying the panel's, it writes the kit's version next to it and exits 1. It never
+overwrites a panel file to do so: if `<path>.kit` already exists with other content (the
+panel's own file, or someone half-way through resolving an earlier conflict), or the name is
+one the same sync writes, deletes or the kit owns, it uses `<path>.2.kit`, then `<path>.3.kit`,
+…, and reports the names it skipped; an existing side file that already holds exactly the
+kit's version is reused as it is. To resolve: compare
 the two, and either take the kit's (`mv <path>.kit <path>`) or bring the panel's file to it;
 then delete the `.kit` file, commit, and sync again. The side file is untracked, so the next
 sync refuses the dirty panel until it is dealt with. A `collision` resolves only when the
@@ -135,10 +145,15 @@ panel owned is never merged into automatically. For a binary conflict the lock r
 kit's hash as for any conflict, so once resolved the file reads `unchanged` or `local-edit`.
 
 **All or nothing.** `kit-sync` first computes every resulting file in memory (copies, merges,
-side files, deletes) and checks every path. Only if that all succeeds does it write: each
-file to a temp file in the same directory, then the renames, then the deletes, and the lock
-last (also temp + rename). If anything fails before the renames, no panel file and not the
-lock has changed.
+side-file names, deletes), reads `package.json` and the changelog, and checks every
+destination: a safe path (below) where nothing but a regular file, or nothing, exists (a
+directory at `lib/utils.ts` or at `.kit/lock.json` stops it), and no path written twice.
+Only if that all succeeds does it write: each file to a temp file in the same directory,
+then the renames, then the deletes, and the lock last (also temp + rename). If anything
+fails before the renames, no panel file and not the lock has changed, and the temp files
+and any directories made for them are removed. If a rename or delete fails part-way, the
+ones already done are rolled back (earlier contents restored, new files removed) before the
+error is reported. `new-panel`'s install step works the same way.
 
 **Paths are checked.** Every path from the manifest (file keys, `from`, `remove`) and from
 the lock must be a plain relative path: no leading `/`, no `.` or `..` segment, no empty

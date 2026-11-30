@@ -71,6 +71,23 @@ npm test
 npm run build
 ```
 
+## Deployment
+
+The panel is reached only through the mTLS access proxy (for example the `mtls` Caddy
+gateway), which sets `X-mTLS-Username` and proves itself with `X-Proxy-Secret`:
+
+```caddy
+reverse_proxy 127.0.0.1:<PORT> {
+	header_up X-Proxy-Secret {env.PANEL_PROXY_SECRET}
+}
+```
+
+`PROXY_SECRET` (the same value) goes in `secrets/panel.env`. **It is required:** a
+production panel without it answers 503 to every page and `/api` request, and one with it
+answers 403 to any request that lacks the header (pages, `/api` and server-side backend
+reads alike; `lib/proxy-trust.ts`). Only `/healthz` is open, for the container's health
+check. `npm run dev` needs neither.
+
 ## Domain rules
 
 <!-- What an agent must know about this panel's data and backend that the kit can't say:

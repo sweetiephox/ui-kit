@@ -83,13 +83,15 @@ templates/                 SCAFFOLD sources: kit.config.ts, app/layout.tsx, app/
                            app/(panel)/*, deploy/*, project/{AGENTS,CLAUDE,GEMINI,DESIGN}.md
 kit.manifest.json          every file a panel gets, classed kit or scaffold, plus its packages
 KIT_VERSION, CHANGELOG.md  the kit's version and its history
-bin/new-panel              makes a panel from a fresh `shadcn create` project
+bin/new-panel              makes a panel from a fresh `shadcn create` project (resumable;
+                           bin/kit-new-panel.mjs does the work)
+bin/release-check.mjs      checks a release: tag, versions, CHANGELOG, manifest
 bin/kit-diff.mjs           a panel's drift from the kit (bin/kit-lib.mjs has the logic)
 bin/kit-sync.mjs           updates a panel to a kit release
 bin/icon                   searches assets/icons; `add` writes an icon component in a panel
 bin/normalize-icons.py     rebuilds assets/icons from the downloaded sets
 assets/icons/              tabler and phosphor SVGs (MIT, licences alongside) + manifest.json
-docs/                      new-panel.md, kit-sync.md
+docs/                      new-panel.md, kit-sync.md, releasing.md
 .github/workflows/ci.yml   typecheck, lint, test and build on every push and pull request
 ```
 
@@ -152,7 +154,10 @@ The full model, with worked examples, is `docs/kit-sync.md`. The rules:
 - **Every version has a `CHANGELOG.md` entry** (`## X.Y.Z — YYYY-MM-DD`, newest first). A
   major entry has a `### Migration` section saying what each panel changes.
 - **Releases are git tags `vX.Y.Z` on `main`**, made after the release commit. Panels sync to
-  tags, not to branches.
+  tags, not to branches. **Before and after tagging, run `bin/release-check.mjs`** (then
+  `bin/release-check.mjs vX.Y.Z --remote origin` once pushed): tag, `KIT_VERSION`,
+  `package.json`, `package-lock.json` and CHANGELOG must agree, and the tag must be on the
+  remote (`docs/releasing.md`).
 - **Panels never edit kit files for good.** A needed change goes upstream: a pull request to the kit,
   a release, then `kit-sync` in the panel. A temporary local edit is allowed; `kit-diff`
   shows it until it is upstreamed or undone.
@@ -189,6 +194,7 @@ bin/new-panel <dir> <name> <port>          # make a panel (docs/new-panel.md)
 bin/kit-diff.mjs <panel-dir> [--json]      # drift of a panel from this checkout's HEAD
 bin/kit-sync.mjs <panel-dir> --to vX.Y.Z   # update a panel to a release
 bin/icon search <words>                    # find an icon in assets/icons
+bin/release-check.mjs [vX.Y.Z [--remote origin]]   # before/after tagging a release
 ```
 
 ## Contributing

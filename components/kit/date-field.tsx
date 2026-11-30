@@ -154,7 +154,9 @@ const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/
  * row, both the same height. Value `"YYYY-MM-DDTHH:MM"` (the old
  * datetime-local format), `""` = none. An unfinished time keeps the last
  * valid value until it parses; leaving the field with a time that doesn't
- * parse ("25:61") keeps the text and says so under the row.
+ * parse ("25:61") keeps the text and says so under the row. A valid time
+ * typed before any day is kept (and said to be waiting) until a day is
+ * picked, which then gets that time instead of `defaultTime`.
  */
 export function DateTimeField({
   id,
@@ -187,9 +189,12 @@ export function DateTimeField({
   /** A time that doesn't parse, after the reader left the field. */
   const [timeError, setTimeError] = useState(false)
   const errorId = useId()
+  // A valid time with no day to go with yet: kept for the day pick.
+  const pending = !day && draft !== null && TIME.test(draft) ? draft : null
   const timeDescribedBy =
-    [describedBy, timeError ? errorId : null].filter(Boolean).join(" ") ||
-    undefined
+    [describedBy, timeError || pending ? errorId : null]
+      .filter(Boolean)
+      .join(" ") || undefined
   return (
     <div className={cn("grid min-w-0 gap-1", className)}>
       <div
@@ -206,7 +211,11 @@ export function DateTimeField({
           aria-describedby={describedBy}
           aria-invalid={invalid}
           placeholder="Day"
-          onChange={(next) => onChange(`${next}T${time || defaultTime}`)}
+          onChange={(next) => {
+            setDraft(null)
+            setTimeError(false)
+            onChange(`${next}T${pending ?? (time || defaultTime)}`)
+          }}
           className="w-36"
         />
         <Input
@@ -235,7 +244,8 @@ export function DateTimeField({
               setDraft(null)
               setTimeError(false)
             } else if (!TIME.test(draft)) setTimeError(true)
-            else setDraft(null)
+            // No day yet: keep the time for when one is picked.
+            else if (day) setDraft(null)
           }}
           className={cn(
             "w-18 tabular-nums md:w-16",
@@ -246,6 +256,10 @@ export function DateTimeField({
       {timeError ? (
         <p id={errorId} className="text-xs text-danger-fg">
           A time from 00:00 to 23:59; {time || defaultTime} is still set.
+        </p>
+      ) : pending ? (
+        <p id={errorId} className="text-xs text-muted-foreground">
+          Pick a day to go with {pending}.
         </p>
       ) : null}
     </div>

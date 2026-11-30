@@ -47,9 +47,7 @@ const columns: ListColumn<Invoice>[] = [
     header: "Invoice",
     // The row's name: the menu lists it checked and disabled.
     hideable: false,
-    cell: (invoice) => (
-      <span className="font-mono text-xs">{invoice.id}</span>
-    ),
+    cell: (invoice) => <span className="font-mono text-xs">{invoice.id}</span>,
   },
   { id: "customer", header: "Customer", cell: (invoice) => invoice.customer },
   {

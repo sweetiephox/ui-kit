@@ -88,9 +88,9 @@ export function OverviewDashboard({
         <Stat
           label="Certificates expiring"
           value={num(data.expiringCerts)}
-          hint="in the next 14 days"
+          hint={`in the next ${plural(data.certWarnDays, "day")}`}
           href="/demo/nodes?expiring=1"
-          hrefLabel="Open nodes whose certificate expires in 14 days"
+          hrefLabel={`Open nodes whose certificate expires in ${plural(data.certWarnDays, "day")}`}
         />
       </StatGrid>
 

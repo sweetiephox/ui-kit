@@ -1,11 +1,16 @@
 import "server-only"
 
+import { headers as requestHeaders } from "next/headers"
+import { unstable_rethrow } from "next/navigation"
+
 import {
+  decodeBody,
   ApiError,
   backendUrl,
   formatDetail,
   type RequestOptions,
 } from "@/lib/api"
+import { proxyRefusal } from "@/lib/proxy-trust"
 import { kitConfig } from "@/kit.config"
 
 /**
@@ -27,11 +32,18 @@ import { kitConfig } from "@/kit.config"
  * It sends no operator identity. When the backend needs to know who asked,
  * pass it: `headers: { [OPERATOR_HEADER]: (await getOperator()) ?? "" }`
  * (lib/operator.ts); that makes the page dynamic.
+ *
+ * Inside a request it first checks that the request came through the access
+ * proxy (lib/proxy-trust.ts), as `/api` and proxy.ts do: a read for a client
+ * that reached the panel's port directly throws ApiError 403 (503 when
+ * production has no `PROXY_SECRET`) before the backend credential is used.
+ * Outside a request (a script, `"use cache"`) there is no client to check.
  */
 export async function backend<T>(
   path: string,
   options?: RequestOptions
 ): Promise<T> {
+  await assertFromProxy()
   const { timeoutMs = kitConfig.apiTimeoutMs ?? 30_000, ...init } =
     options ?? {}
   const base = process.env.BACKEND_URL
@@ -75,8 +87,13 @@ export async function backend<T>(
     )
   }
   if (response.status === 204) return undefined as T
-  const text = await response.text()
-  return (text ? JSON.parse(text) : undefined) as T
+  // A write whose success body breaks off is done but unconfirmed (outcome unknown).
+  const method = (init.method ?? "GET").toUpperCase()
+  return decodeBody<T>(
+    response,
+    method !== "GET" && method !== "HEAD",
+    init.signal
+  )
 }
 
 /**
@@ -92,4 +109,18 @@ export async function withReadTime<T>(
 ): Promise<{ data: T; at: number }> {
   const data = await read
   return { data, at: Date.now() }
+}
+
+/** The current request's provenance (see `backend`); no-op outside one. */
+async function assertFromProxy(): Promise<void> {
+  let incoming: Headers
+  try {
+    incoming = await requestHeaders()
+  } catch (error) {
+    // Next's own control flow (a static render bailing out) must go on.
+    unstable_rethrow(error)
+    return // no request scope: nothing to check
+  }
+  const refusal = proxyRefusal(incoming)
+  if (refusal) throw new ApiError(refusal.status, refusal.detail)
 }

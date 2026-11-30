@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Copy the kit (its HEAD commit) into a panel and write <panel>/.kit/lock.json.
-// bin/new-panel runs it; run it by hand only to repeat that step.
+// bin/new-panel does this (through bin/kit-new-panel.mjs, which can resume an
+// interrupted run); run this by hand only to repeat that one step.
 //
 //   bin/kit-install.mjs <panel-dir> --name <name> --port <port> [--kit <kit-dir>]
 import {

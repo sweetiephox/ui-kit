@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { RotateCcwIcon } from "lucide-react"
 
 import { ConfirmDialog } from "@/components/kit/confirm-dialog"
@@ -20,12 +20,12 @@ import {
 } from "@/components/ui/input-group"
 import { Switch } from "@/components/ui/switch"
 import { toast } from "@/components/ui/toast"
-import { fieldErrors } from "@/lib/api"
+import { ApiError, fieldErrors } from "@/lib/api"
 import { demoApi, type PanelSettings } from "@/lib/demo-api"
 import { num, plural } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
-type Key = keyof PanelSettings
+type Key = Exclude<keyof PanelSettings, "revision">
 
 type Spec = {
   key: Key
@@ -167,13 +167,31 @@ const toDraft = (settings: PanelSettings): Draft =>
     ])
   ) as Draft
 
-function fromDraft(draft: Draft): PanelSettings {
-  return Object.fromEntries(
-    SPECS.map((s) => [
-      s.key,
-      s.kind === "number" ? Number(draft[s.key]) : draft[s.key],
-    ])
-  ) as PanelSettings
+/** The save's body: every value, and the revision they were read at. */
+function fromDraft(draft: Draft, revision: number): PanelSettings {
+  return {
+    ...(Object.fromEntries(
+      SPECS.map((s) => [
+        s.key,
+        s.kind === "number" ? Number(draft[s.key]) : draft[s.key],
+      ])
+    ) as Omit<PanelSettings, "revision">),
+    revision,
+  }
+}
+
+/** The server's webhook rule (lib/demo-backend.ts webhookProblem), checked as you type. */
+function webhookError(value: string): string | null {
+  if (!value) return null
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return "A full address, such as https:// and a host name."
+  }
+  if (url.protocol !== "https:") return "The webhook must use https://."
+  if (!url.hostname) return "The address needs a host name after https://."
+  return null
 }
 
 /** "1–60 days": the range with its unit, in errors and on the note line. */
@@ -181,6 +199,7 @@ const rangeOf = (spec: Spec) =>
   `${num(spec.min)}–${num(spec.max)}${spec.unit ? ` ${spec.unit}` : ""}`
 
 function localError(spec: Spec, value: string | boolean): string | null {
+  if (spec.kind === "text") return webhookError(String(value))
   if (spec.kind !== "number") return null
   const n = Number(value)
   if (value === "" || !Number.isInteger(n))
@@ -233,12 +252,20 @@ const shown = (spec: Spec, value: string | boolean) =>
  * `<form>` saved together through the FormBar at the bottom (as every
  * editor; Enter or ⌘S opens the review), an aside on lg listing what will
  * change, a review dialog that lists old → new, and the leave guard.
- * Discard offers Undo. The server's 422 lands on its row, the rest in the
- * bar: try a webhook on http://.
+ * Discard offers Undo until the next edit. The server's 422 lands on its
+ * row, the rest in the bar: try a webhook on http://.
+ *
+ * A save carries the revision the page read: the server applies only what
+ * this page changed, and refuses (409) an edit to a setting someone else
+ * changed meanwhile. Then the page takes the latest values, keeps your
+ * edits on top, and says what moved, for a second review.
  */
 export function SettingsScreen({ initial }: { initial: PanelSettings }) {
   const [saved, setSaved] = useState(() => toDraft(initial))
+  const [revision, setRevision] = useState(initial.revision)
   const [draft, setDraft] = useState(saved)
+  /** The open Undo toast of the last Discard, closed by the next edit. */
+  const undoToast = useRef<string | null>(null)
   const [server, setServer] = useState<Partial<Record<Key, string>>>({})
   /** Server messages no row shows (FormBar errors). */
   const [other, setOther] = useState<string[]>([])
@@ -261,7 +288,14 @@ export function SettingsScreen({ initial }: { initial: PanelSettings }) {
       ? `${plural(changed.length, "unsaved change")}.`
       : "Everything is saved."
 
+  function closeUndo() {
+    if (undoToast.current) toast.close(undoToast.current)
+    undoToast.current = null
+  }
+
   function set(key: Key, value: string | boolean) {
+    // A newer edit: Undo would overwrite it with the discarded draft.
+    closeUndo()
     setDraft((d) => ({ ...d, [key]: value }))
     setServer(({ [key]: _old, ...rest }) => (void _old, rest))
     setOther([])
@@ -288,22 +322,66 @@ export function SettingsScreen({ initial }: { initial: PanelSettings }) {
 
   function discard(event: React.MouseEvent) {
     const edits = draft
-    setDraft(saved)
+    // The draft Discard leaves: Undo applies only while it is still there.
+    const baseline = saved
+    closeUndo()
+    setDraft(baseline)
     setServer({})
     setOther([])
     // Discard disables itself: focus goes to the status line (§12).
     focusFormBarStatus(event.currentTarget)
-    toastUndo({
+    undoToast.current = toastUndo({
       title: "Changes discarded",
       description: changed.map((s) => s.label).join(", "),
-      onUndo: () => setDraft(edits),
+      onUndo: () => {
+        undoToast.current = null
+        setDraft((current) => (current === baseline ? edits : current))
+      },
     })
+  }
+
+  /**
+   * Someone else saved first (409): take the latest values as the baseline,
+   * keep this page's edits on top, and say which settings moved.
+   */
+  async function rebase(conflict: ApiError) {
+    let latest: PanelSettings
+    try {
+      latest = await demoApi.settings()
+    } catch {
+      throw conflict
+    }
+    const next = toDraft(latest)
+    const moved = SPECS.filter((s) => next[s.key] !== saved[s.key])
+    setSaved(next)
+    setRevision(latest.revision)
+    setDraft(
+      (d) =>
+        Object.fromEntries(
+          SPECS.map((s) => [
+            s.key,
+            d[s.key] !== saved[s.key] ? d[s.key] : next[s.key],
+          ])
+        ) as Draft
+    )
+    setOther([
+      moved.length
+        ? `Someone else saved settings meanwhile: ${moved
+            .map((s) => `${s.label} is now ${shown(s, next[s.key])}`)
+            .join(", ")}. Your changes are kept on top: review them again.`
+        : conflict.message,
+    ])
+    focusAfterDialog(() => null)
   }
 
   async function save() {
     try {
-      await demoApi.saveSettings(fromDraft(draft))
-      setSaved(draft)
+      const result = await demoApi.saveSettings(fromDraft(draft, revision))
+      // The server's record: this save plus anything others saved meanwhile.
+      const now = toDraft(result)
+      setSaved(now)
+      setDraft(now)
+      setRevision(result.revision)
       toast.add({
         title: "Settings saved",
         description: changed.map((s) => s.label).join(", "),
@@ -311,6 +389,8 @@ export function SettingsScreen({ initial }: { initial: PanelSettings }) {
       })
       focusAfterDialog(() => null)
     } catch (error) {
+      if (error instanceof ApiError && error.status === 409)
+        return rebase(error)
       const { fields, other } = fieldErrors(
         error,
         SPECS.map((s) => s.key)

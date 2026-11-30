@@ -8,10 +8,14 @@
 // copied, new-in-kit → added, missing → restored, conflict → three-way merge
 // (git merge-file; markers left where it can't; a binary file is kept and
 // the kit's saved as <path>.kit), collision (the kit now owns a path where
-// the panel has its own file) → kept, the kit's saved as <path>.kit,
+// the panel has its own file) → kept, the kit's saved as <path>.kit (or
+// <path>.2.kit, … when the panel already has a different <path>.kit: an
+// existing panel file is never overwritten),
 // local-edit → kept, with a warning, to-scaffold → kept, now the panel's.
-// Scaffold files are never changed. Everything is computed first and
-// written only if all of it worked; .kit/lock.json is written last. Then
+// Scaffold files are never changed. Everything is computed and checked
+// first (merges, side-file names, package.json, every destination) and
+// written only if all of it worked; .kit/lock.json is written last, and a
+// failed rename rolls back the ones before it. Then
 // the CHANGELOG entries between the two versions are printed. Exits 1 if
 // conflict markers or .kit side files were left, 2 on an error, else 0.
 import { KIT_DIR, KitError, main, parseArgs, sync } from "./kit-lib.mjs"
@@ -53,7 +57,12 @@ main((argv) => {
     console.log(
       `\nCONFLICT: kept the panel's file, saved the kit's beside it (${r.sideFiles.length}); resolve, delete the .kit file, sync again`
     )
-    for (const s of r.sideFiles) console.log(`  ${s.side}  (${s.reason})`)
+    for (const s of r.sideFiles) {
+      const notes = [s.reason]
+      if (s.reused) notes.push("already there, unchanged")
+      if (s.taken) notes.push(`${s.taken.join(", ")} kept: it holds something else`)
+      console.log(`  ${s.side}  (${notes.join("; ")})`)
+    }
   }
   list("now scaffold (the panel's from here on, left as it is)", r.toScaffold)
   list("deleted (dropped from the kit, untouched here)", r.deleted)

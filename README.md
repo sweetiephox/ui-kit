@@ -123,7 +123,8 @@ The single source of truth is [DESIGN.md](DESIGN.md); the showcase illustrates i
   checks the client certificate and passes the verified identity in a header
   (`kit.config.ts` `operatorHeader`, default `X-mTLS-Username`). The sibling open-source
   project `mtls`, a Caddy client-certificate gateway, does exactly this, but any proxy that
-  sets the header (and, ideally, a shared `PROXY_SECRET`) works.
+  sets the header and a shared `PROXY_SECRET` (required in production: without it a panel
+  answers 503) works.
 
 ## Scripts
 

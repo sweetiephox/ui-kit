@@ -5,13 +5,27 @@ import { createHash, timingSafeEqual } from "node:crypto"
 /**
  * What the panel checks before it trusts a request (DESIGN.md §15).
  *
- * 1. **It came through the access proxy.** Caddy terminates mTLS and sends
- *    `X-Proxy-Secret: <PROXY_SECRET>` with every request. The panel compares
- *    it in constant time. Without it, anything that can reach the panel's port
- *    (a local process, another container on the compose network) could send
- *    its own identity header. Set `PROXY_SECRET` (an env_file secret) in every
- *    deployment; when it is unset (local dev) the check is skipped, and a
- *    production server logs a warning once.
+ * 1. **It came through the access proxy.** The proxy (Caddy, for example the
+ *    open-source `mtls` gateway) terminates mTLS and sends
+ *    `X-Proxy-Secret: <PROXY_SECRET>` with every request
+ *    (`header_up X-Proxy-Secret {env.PANEL_PROXY_SECRET}`). The panel
+ *    compares it in constant time, for every rendered page (proxy.ts,
+ *    `refuseUnproxied`), every `/api` call (app/api) and every server-side
+ *    backend read (lib/server-api.ts). Without it, anything that can reach
+ *    the panel's port (a local process, another container on the compose
+ *    network) could read the panel's data with its backend credential, or
+ *    send its own identity header.
+ *
+ *    `PROXY_SECRET` is required in production (`NODE_ENV=production`): when
+ *    it is unset, the panel **fails closed** (pages and `/api` answer 503,
+ *    and an error is logged once). In development (`next dev`, tests) the
+ *    check is skipped. A demo that must run in production mode with no proxy
+ *    (the kit's showcase, `npm run serve`) sets `KIT_DEMO_MODE=1`, which
+ *    trusts any client that reaches the port and warns once; never set it in
+ *    a deployment. `PROXY_SECRET`, when set, always wins.
+ *
+ *    `/healthz` is never checked: the container's health check calls it on
+ *    127.0.0.1 without the proxy.
  * 2. **A state-changing request came from the panel's own pages** (CSRF). The
  *    client certificate is sent on cross-site requests just like a cookie, so
  *    a page on another site could otherwise POST to `/api` as the operator.
@@ -22,28 +36,98 @@ import { createHash, timingSafeEqual } from "node:crypto"
 
 export const PROXY_SECRET_HEADER = "x-proxy-secret"
 
-let warned = false
+/**
+ * How the panel decides whether a request came through the proxy:
+ * - `secret`: `PROXY_SECRET` is set; the request must carry it;
+ * - `development`: not production and no secret; everything is trusted;
+ * - `demo`: production, no secret, `KIT_DEMO_MODE=1`; everything is trusted;
+ * - `unconfigured`: production, no secret, no demo mode; nothing is trusted.
+ */
+export type TrustMode = "secret" | "development" | "demo" | "unconfigured"
+
+export function trustMode(): TrustMode {
+  if (process.env.PROXY_SECRET) return "secret"
+  if (process.env.NODE_ENV !== "production") return "development"
+  if (process.env.KIT_DEMO_MODE === "1") return "demo"
+  return "unconfigured"
+}
+
+const warned = new Set<TrustMode>()
+
+function warnOnce(mode: TrustMode) {
+  if (warned.has(mode)) return
+  warned.add(mode)
+  if (mode === "unconfigured")
+    console.error(
+      "PROXY_SECRET is not set: the panel refuses every request (503). Set it in the env_file, and send it from the access proxy as X-Proxy-Secret."
+    )
+  else if (mode === "demo")
+    console.warn(
+      "KIT_DEMO_MODE=1 and no PROXY_SECRET: the panel trusts any client that reaches its port. For a demo only, never a deployment."
+    )
+}
 
 function digest(value: string): Buffer {
   return createHash("sha256").update(value).digest()
 }
 
-/** True when the request carries the proxy's secret (or none is configured). */
+/**
+ * True when the request carries the proxy's secret, or the mode trusts every
+ * request (development, demo). False when production has no secret.
+ */
 export function fromProxy(headers: Headers): boolean {
-  const secret = process.env.PROXY_SECRET
-  if (!secret) {
-    if (process.env.NODE_ENV === "production" && !warned) {
-      warned = true
-      console.warn(
-        "PROXY_SECRET is not set: the panel trusts any client that reaches its port."
-      )
-    }
-    return true
+  const mode = trustMode()
+  if (mode !== "secret") {
+    warnOnce(mode)
+    return mode !== "unconfigured"
   }
   const sent = headers.get(PROXY_SECRET_HEADER)
   if (!sent) return false
   // Hash both sides so the comparison is constant-time whatever the lengths.
-  return timingSafeEqual(digest(sent), digest(secret))
+  return timingSafeEqual(
+    digest(sent),
+    digest(process.env.PROXY_SECRET as string)
+  )
+}
+
+/** Why a request is refused (status and the client-facing detail), or null. */
+export type Refusal = { status: 403 | 503; detail: string }
+
+/**
+ * Null when the request came through the access proxy; otherwise the answer
+ * to give: 503 when production has no `PROXY_SECRET` (the panel is not
+ * configured; the log says why), 403 when the request lacks the secret.
+ */
+export function proxyRefusal(headers: Headers): Refusal | null {
+  if (fromProxy(headers)) return null
+  return trustMode() === "unconfigured"
+    ? { status: 503, detail: "the panel is not configured (PROXY_SECRET)" }
+    : { status: 403, detail: "not via the access proxy" }
+}
+
+/** Paths the provenance check never covers: the container's health check. */
+export const UNCHECKED_PATHS: readonly string[] = ["/healthz"]
+
+/**
+ * For proxy.ts: a plain-text refusal for a page request that did not come
+ * through the access proxy (Server Components would otherwise render the
+ * panel's data with its backend credential), or null to go on. `/healthz`
+ * is let through.
+ */
+export function refuseUnproxied(request: {
+  headers: Headers
+  nextUrl: { pathname: string }
+}): Response | null {
+  if (UNCHECKED_PATHS.includes(request.nextUrl.pathname)) return null
+  const refusal = proxyRefusal(request.headers)
+  if (!refusal) return null
+  return new Response(`${refusal.detail}\n`, {
+    status: refusal.status,
+    headers: {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-store",
+    },
+  })
 }
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"])

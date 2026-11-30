@@ -25,8 +25,14 @@ services:
       # own container, not the host.
       BACKEND_URL: "http://api:8000"
     # Secrets, outside the repo (secrets/ is git- and docker-ignored):
-    #   PROXY_SECRET=<random, also in Caddy>   required: the panel trusts the
-    #     identity header only from requests carrying it (lib/proxy-trust.ts)
+    #   PROXY_SECRET=<random, also in Caddy>   REQUIRED. Every page, /api call
+    #     and server-side backend read must carry it as X-Proxy-Secret
+    #     (lib/proxy-trust.ts); without it set, the panel answers 503 to
+    #     everything but /healthz. In the access proxy's site (Caddy, e.g. the
+    #     mtls gateway, which also sets X-mTLS-Username):
+    #       reverse_proxy 127.0.0.1:<PORT> {
+    #         header_up X-Proxy-Secret {env.PANEL_PROXY_SECRET}
+    #       }
     #   BACKEND_TOKEN=<token>                  if the backend wants one
     env_file: [secrets/panel.env]
     # Start modest; resize from the container metrics after real use.
@@ -35,6 +41,7 @@ services:
     mem_limit: 256m
     memswap_limit: 256m
     pids_limit: 64
+    # /healthz is the one path that needs no proxy secret.
     healthcheck:
       test:
         [

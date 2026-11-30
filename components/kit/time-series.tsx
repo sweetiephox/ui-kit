@@ -13,16 +13,20 @@ import {
 } from "@/components/ui/chart"
 import { compact, day, hhmm } from "@/lib/format"
 
+const MINUTE = 60_000
 const HOUR = 3_600_000
 const DAY = 86_400_000
 
 /**
  * Time-axis ticks for a range in epoch ms: evenly spaced, on round UTC
- * hours (1, 2, 3, 4, 6, 12 h) for a range up to about two days, else on
- * UTC midnights (1, 2, 7, 14… days), at most `most` of them. Labels are
- * distinct: hourly ticks read "06:00" and the midnight tick reads the day
- * ("10 Oct"); daily ticks read the day. Every hourly step divides 24, so
- * a midnight in the range is always a tick. `most` comes from the chart's
+ * minutes and hours (1, 2, 5, 10, 15, 30 min; 1, 2, 3, 4, 6, 12 h) for a
+ * range up to about two days, else on UTC midnights (1, 2, 7, 14… days), at
+ * most `most` of them, placed by time, never by where samples happen to be.
+ * Labels are distinct: intraday ticks read "06:00" or "09:15" and the
+ * midnight tick reads the day ("10 Oct"); daily ticks read the day. Every
+ * intraday step divides 24 h, so a midnight in the range is always a tick.
+ * A range too short for any round tick away from its ends gets one at its
+ * middle, so an axis is never left without a label. `most` comes from the chart's
  * measured width (`useTickBudget`), so the ticks never collide and Recharts
  * draws all of them (`interval={0}`).
  */
@@ -35,10 +39,15 @@ export function timeTicks(
   const iso = (t: number) => new Date(t).toISOString()
   const span = to - from
   if (!Number.isFinite(span) || span <= 0)
-    return { ticks: Number.isFinite(from) ? [from] : [], label: (t) => hhmm(iso(t)) }
+    return {
+      ticks: Number.isFinite(from) ? [from] : [],
+      label: (t) => hhmm(iso(t)),
+    }
   const hourly = span <= 2 * DAY + HOUR
-  const unit = hourly ? HOUR : DAY
-  const steps = hourly ? [1, 2, 3, 4, 6, 12, 24] : [1, 2, 7, 14, 28]
+  const unit = hourly ? MINUTE : DAY
+  const steps = hourly
+    ? [1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 360, 720, 1440]
+    : [1, 2, 7, 14, 28]
   const count =
     steps.find((n) => span / (n * unit) <= most) ??
     Math.ceil(span / (most * DAY))
@@ -49,9 +58,26 @@ export function timeTicks(
   const ticks: number[] = []
   for (let t = Math.ceil(from / step) * step; t <= to; t += step)
     if (t - from >= edge && to - t >= edge) ticks.push(t)
+  if (!ticks.length) ticks.push(from + Math.round(span / 2))
   const label = (t: number) =>
     !hourly || t % DAY === 0 ? day(iso(t), now) : hhmm(iso(t))
   return { ticks, label }
+}
+
+/** The key TimeSeries plots `at` under, as epoch ms. */
+const TIME = "__time"
+
+/**
+ * The samples with their time as a number, sorted by it (a numeric axis
+ * draws the line in data order) and without unparseable times.
+ */
+export function timedPoints<T extends { at: string }>(
+  data: readonly T[]
+): (T & { [TIME]: number })[] {
+  return data
+    .map((point) => ({ ...point, [TIME]: Date.parse(point.at) }))
+    .filter((point) => Number.isFinite(point[TIME]))
+    .sort((a, b) => a[TIME] - b[TIME])
 }
 
 /**
@@ -96,8 +122,9 @@ export function TimeSeries<T extends { at: string }>({
   /** Text alternative: range and peaks, read instead of the chart. */
   summary: string
   /**
-   * Axis tick from the ISO `at`. Default: `timeTicks` (round hours with the
-   * day at midnight up to two days, else days), evenly spaced.
+   * Axis tick label from the tick's ISO time. The ticks themselves are
+   * always `timeTicks` (round times, evenly spaced by time); the default
+   * label is its own (the time of day, the day at midnight, or the day).
    */
   tickFormat?: (at: string) => string
   /** Tooltip heading from the ISO `at`. Default "YYYY-MM-DD HH:MMZ". */
@@ -105,15 +132,16 @@ export function TimeSeries<T extends { at: string }>({
 }) {
   const box = useRef<HTMLElement>(null)
   const most = useTickBudget(box, 64)
-  const times = data.map((point) => Date.parse(point.at))
+  // A numeric time axis (epoch ms): a sample sits where its time is, so a
+  // six-hour gap looks six hours wide, and the ticks fall on round times
+  // whether or not a sample does (`timeTicks`).
+  const points = timedPoints(data)
+  const times = points.map((point) => point[TIME])
+  const first = Math.min(...times)
   const last = Math.max(...times)
   // The newest point stands in for "now": the year shows only when it differs.
-  const axis = timeTicks(Math.min(...times), last, last, most)
-  const onTick = new Set(axis.ticks)
-  // A category axis: the ticks are the points that fall on a round time.
-  const ticks = data
-    .filter((_, i) => onTick.has(times[i]))
-    .map((point) => point.at)
+  const axis = timeTicks(first, last, last, most)
+  const iso = (t: number) => new Date(t).toISOString()
   const config = Object.fromEntries(
     series.map((item) => [item.key, { label: item.label, color: item.color }])
   ) satisfies ChartConfig
@@ -130,21 +158,28 @@ export function TimeSeries<T extends { at: string }>({
         {/* The figcaption is the accessible text and the chart is aria-hidden:
             Recharts' keyboard layer would put a focusable svg inside it. */}
         <AreaChart
-          data={data}
+          data={points}
           margin={{ left: 4, right: 4, top: 8 }}
           accessibilityLayer={false}
         >
           <CartesianGrid vertical={false} />
           <XAxis
-            dataKey="at"
+            dataKey={TIME}
+            type="number"
+            scale="time"
+            domain={
+              Number.isFinite(first) && last > first
+                ? [first, last]
+                : ["dataMin", "dataMax"]
+            }
             tickLine={false}
             axisLine={false}
             tickMargin={8}
             minTickGap={16}
-            ticks={tickFormat ? undefined : ticks}
-            interval={tickFormat ? "preserveStartEnd" : 0}
-            tickFormatter={(value: string) =>
-              tickFormat ? tickFormat(value) : axis.label(Date.parse(value))
+            ticks={axis.ticks}
+            interval={0}
+            tickFormatter={(value: number) =>
+              tickFormat ? tickFormat(iso(value)) : axis.label(value)
             }
           />
           <YAxis

@@ -14,8 +14,12 @@
 # HEAD commit (never the working tree):
 # every `kit` file (kept in sync later by bin/kit-sync) and every `scaffold`
 # file (the panel's from then on). It writes <panel>/.kit/lock.json, which
-# records the kit version, commit and each file's hash: commit it. Run once;
-# a panel that has a lock is updated with bin/kit-sync, never by re-running this.
+# records the kit version, commit and each file's hash: commit it. Everything
+# is checked before the first write (an unknown example, a taken example
+# file, a directory where a file goes). If a later step fails (npm, say),
+# re-run the same command: it resumes from .kit/new-panel.json against the
+# same kit commit. A finished panel (a lock, no run record) is updated with
+# bin/kit-sync, never by re-running this.
 set -euo pipefail
 
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -49,36 +53,20 @@ fi
   echo "  npx shadcn@4.23.0 create -t next -p b5fybI -n $NAME --no-monorepo" >&2
   exit 1
 }
-[ ! -f "$DEST/.kit/lock.json" ] || {
-  echo "$DEST already has .kit/lock.json: update it with bin/kit-sync.mjs, not new-panel." >&2
-  exit 1
-}
-
-echo "→ kit and scaffold files (kit.manifest.json)"
-node "$KIT/bin/kit-install.mjs" "$DEST" --name "$NAME" --port "$PORT"
-
-echo "→ packages (exact versions, as the kit is tested with), scripts, .gitignore"
-# Reads the manifest at the commit kit-install copied (the lock's), checks
-# every name and version, and passes each spec to npm as its own argument.
-node "$KIT/bin/kit-packages.mjs" "$DEST"
-
-if [[ -n "$EXAMPLE" ]]; then
-  echo "→ example: $EXAMPLE (the panel's own files, not in the lock)"
-  node --input-type=module -e '
-    const { installExample, main } = await import(process.argv[1])
-    main(([panelDir, name]) => {
-      const { paths } = installExample({ panelDir, name })
-      for (const path of paths) console.log(`  ${path}`)
-    })
-  ' "$KIT/bin/kit-lib.mjs" "$DEST" "$EXAMPLE"
-fi
+# Preflight (the example, every destination), then install, packages and the
+# example, recorded in $DEST/.kit/new-panel.json until all are done: if a step
+# fails, fix the cause and run the same command again to resume.
+node "$KIT/bin/kit-new-panel.mjs" "$DEST" --name "$NAME" --port "$PORT" \
+  ${EXAMPLE:+--example "$EXAMPLE"}
 
 echo
-echo "Done: kit $(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version' "$DEST/.kit/lock.json"). Next (docs/new-panel.md):"
+echo "Next (docs/new-panel.md):"
 echo "  kit.config.ts (icon, description), app/(panel)/layout.tsx nav,"
 echo "  lib/statuses.ts with defineStatuses, a typed createApi(fetcher) over"
 echo "  request()/backend(), BACKEND_URL in compose.yml, and secrets/panel.env"
-echo "  (PROXY_SECRET, BACKEND_TOKEN; gitignored) for compose's env_file."
+echo "  (PROXY_SECRET, BACKEND_TOKEN; gitignored) for compose's env_file. A production"
+echo "  panel refuses every page and /api request without PROXY_SECRET; the access"
+echo "  proxy must send it as X-Proxy-Secret (docs/new-panel.md, step 7)."
 echo "Then: npm run typecheck && npm run lint && npm test && npm run build, and commit"
 echo "everything, .kit/lock.json included."
 if [[ "$EXAMPLE" == "list" ]]; then

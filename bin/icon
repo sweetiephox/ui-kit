@@ -2,7 +2,14 @@
 """Find an icon in the kit's extra sets and turn it into a React component.
 
   bin/icon search <words>            names and tags matching every word, all sets
-  bin/icon add <set>/<name> [dir]    write <dir>/<name>-icon.tsx (default components/icons)
+  bin/icon add <set>/<name> [dir] [--as <alias>] [--force]
+                                     write <dir>/<name>-icon.tsx (default components/icons),
+                                     exporting <Name>Icon; --as names it <alias>-icon.tsx /
+                                     <Alias>Icon instead
+
+An existing file with different content (another set's icon of the same name,
+tabler/star next to tabler-filled/star, or a hand edit) is never replaced
+silently: add refuses and suggests an --as alias; --force regenerates over it.
 
 Lucide comes first: it's the preset's icon library, already installed. Use
 these sets only when lucide has nothing that fits (DESIGN.md › Icons). Sets:
@@ -98,8 +105,16 @@ def pascal(name):
     return "".join(part.capitalize() for part in re.split(r"[-_]", name) if part)
 
 
-def add(ref, out_dir):
+def alias_for(set_name, name):
+    """A file name for a second variant: star-filled for tabler-filled/star."""
+    base = set_name.split("-", 1)
+    return f"{name}-{base[1]}" if len(base) == 2 else f"{set_name}-{name}"
+
+
+def add(ref, out_dir, alias=None, force=False):
     set_name, _, name = ref.partition("/")
+    if alias is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]*", alias):
+        sys.exit(f"bad --as {alias!r}: lowercase letters, digits and dashes")
     if not re.fullmatch(r"[a-z0-9-]+", set_name) or not re.fullmatch(r"[a-z0-9-]+", name):
         sys.exit(f"bad icon reference {ref!r}: expected <set>/<name>, lowercase letters, digits and dashes")
     src = ICONS / set_name / f"{name}.svg"
@@ -119,10 +134,10 @@ def add(ref, out_dir):
     for key, prop in ROOT_JSX.items():
         if key in attrs:
             jsx.append(f'      {prop}="{attrs[key]}"')
-    component = pascal(name) + "Icon"
+    file_name = alias or name
+    component = pascal(file_name) + "Icon"
     out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    target = out / f"{name}-icon.tsx"
+    target = out / f"{file_name}-icon.tsx"
     rows = "\n".join(
         "  ["
         + json.dumps(tag)
@@ -131,7 +146,7 @@ def add(ref, out_dir):
         + " }],"
         for tag, props in nodes
     )
-    target.write_text(
+    text = (
         f'''import {{ createElement, type SVGProps }} from "react"
 
 // {set_name}/{name}, from the admin kit's icon sets (assets/icons, MIT).
@@ -158,8 +173,29 @@ export function {component}(props: SVGProps<SVGSVGElement>) {{
 }}
 '''
     )
+    import_line = f'import {{ {component} }} from "@/{out.as_posix().strip("/")}/{file_name}-icon"'
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        sys.exit(f"{target} is not a regular file; not writing it")
+    if target.is_file():
+        old = target.read_text()
+        if old == text:
+            print(f"{target} is already {ref}; unchanged")
+            print(import_line)
+            return
+        if not force:
+            first = old.splitlines()[2:3]
+            was = re.match(r"// (\S+), from ", first[0]) if first else None
+            what = f"holds {was.group(1)}" if was else "has other content"
+            hint = alias_for(set_name, name) if not alias else None
+            sys.exit(
+                f"{target} already exists and {what}, not {ref}: every import of it would change.\n"
+                + (f"Add this one beside it: bin/icon add {ref} {out_dir} --as {hint}\n" if hint else "")
+                + f"Or replace it on purpose: bin/icon add {ref} {out_dir}{' --as ' + alias if alias else ''} --force"
+            )
+    out.mkdir(parents=True, exist_ok=True)
+    target.write_text(text)
     print(f"wrote {target}")
-    print(f'import {{ {component} }} from "@/{out.as_posix().strip("/")}/{name}-icon"')
+    print(import_line)
 
 
 def main():
@@ -167,8 +203,25 @@ def main():
         sys.exit(__doc__)
     if sys.argv[1] == "search":
         search(sys.argv[2:])
-    else:
-        add(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "components/icons")
+        return
+    rest, alias, force = [], None, False
+    args = iter(sys.argv[2:])
+    for arg in args:
+        if arg == "--force":
+            force = True
+        elif arg == "--as":
+            alias = next(args, None)
+            if alias is None:
+                sys.exit("--as needs a name")
+        elif arg.startswith("--as="):
+            alias = arg[5:]
+        elif arg.startswith("-"):
+            sys.exit(f"unknown option {arg}\n{__doc__}")
+        else:
+            rest.append(arg)
+    if not 1 <= len(rest) <= 2:
+        sys.exit(__doc__)
+    add(rest[0], rest[1] if len(rest) > 1 else "components/icons", alias, force)
 
 
 main()

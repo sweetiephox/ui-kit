@@ -164,9 +164,7 @@ test.describe("saving an edit", () => {
     await expect(note).toHaveValue(typed)
   })
 
-  test("a 422 no field can show is listed in the bar", async ({
-    page,
-  }) => {
+  test("a 422 no field can show is listed in the bar", async ({ page }) => {
     await page.route(`**/api/nodes/${NODE}`, (route) =>
       route.request().method() === "PUT"
         ? route.fulfill({
@@ -235,9 +233,7 @@ test.describe("settings", () => {
         : route.continue()
     )
 
-  test("Enter opens the review; save focuses the status", async ({
-    page,
-  }) => {
+  test("Enter opens the review; save focuses the status", async ({ page }) => {
     await stubSave(page)
     await page.goto("/demo/settings")
     await ready(page)
@@ -276,9 +272,7 @@ test.describe("settings", () => {
     await expect(field).toBeFocused()
   })
 
-  test("Discard offers Undo and focuses the status", async ({
-    page,
-  }) => {
+  test("Discard offers Undo and focuses the status", async ({ page }) => {
     await page.goto("/demo/settings")
     await ready(page)
     const field = page.locator("#setting-certWarnDays")
@@ -294,13 +288,14 @@ test.describe("settings", () => {
   test("a 422: rows and the bar, focus on the first invalid row", async ({
     page,
   }) => {
+    // A rule only the server knows (the form checks the URL's shape itself).
     await stubSave(page, 422, [
-      { loc: ["body", "alertWebhook"], msg: "The webhook must use https://." },
+      { loc: ["body", "alertWebhook"], msg: "This host refused a test post." },
       { loc: ["body"], msg: "Edit conflict: reload to see the new values." },
     ])
     await page.goto("/demo/settings")
     await ready(page)
-    await page.locator("#setting-alertWebhook").fill("http://hooks.test/a")
+    await page.locator("#setting-alertWebhook").fill("https://hooks.test/a")
     await page.getByRole("button", { name: "Review and save" }).click()
     await page
       .getByRole("alertdialog")
@@ -310,6 +305,21 @@ test.describe("settings", () => {
     await expect(
       page.locator("[data-slot=form-bar] [role=alert]")
     ).toContainText("Edit conflict")
+  })
+
+  test("a webhook without https:// or a host is flagged before the review", async ({
+    page,
+  }) => {
+    await page.goto("/demo/settings")
+    await ready(page)
+    const hook = page.locator("#setting-alertWebhook")
+    for (const value of ["https://", "http://hooks.test/a"]) {
+      await hook.fill(value)
+      await expect(hook).toHaveAttribute("aria-invalid", "true")
+    }
+    await page.getByRole("button", { name: "Review and save" }).click()
+    await expect(page.getByRole("alertdialog")).toHaveCount(0)
+    await expect(hook).toBeFocused()
   })
 
   test("the save bar sits at the bottom, with touch-size buttons", async ({

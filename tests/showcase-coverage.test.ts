@@ -61,6 +61,7 @@ const INTERNAL: Record<string, string> = {
   "date-field-days": "components/kit/date-field.tsx",
   "shell-nav": "components/kit/app-shell.tsx",
   "theme-toggle": "components/kit/app-shell.tsx",
+  "theme-color": "app/layout.tsx",
   "command-palette": "components/kit/app-shell.tsx",
   "nav-trail": "components/kit/page-header.tsx",
   "columns-menu": "components/kit/list-table.tsx",
@@ -150,17 +151,18 @@ describe("showcase coverage", () => {
     const offenders = [
       ...["app", "components", "lib", "hooks", "tests", "e2e", "bin"]
         .concat(["docs", "templates"])
-        .flatMap((dir) => files(dir, /\.(tsx?|css|mjs|md|ya?ml|json)$|^[^.]+$/)),
+        .flatMap((dir) =>
+          files(dir, /\.(tsx?|css|mjs|md|ya?ml|json)$|^[^.]+$/)
+        ),
       ...["DESIGN.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "README.md"],
       ...["CHANGELOG.md", "kit.manifest.json"],
-    ]
-      .flatMap((path) =>
-        read(path)
-          .split("\n")
-          .map((line, index) => ({ line, at: `${path}:${index + 1}` }))
-          .filter(({ line }) => words.test(line))
-          .map(({ at }) => at)
-      )
+    ].flatMap((path) =>
+      read(path)
+        .split("\n")
+        .map((line, index) => ({ line, at: `${path}:${index + 1}` }))
+        .filter(({ line }) => words.test(line))
+        .map(({ at }) => at)
+    )
     expect(offenders).toEqual([])
   })
 })

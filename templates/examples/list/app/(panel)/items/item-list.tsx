@@ -104,7 +104,9 @@ export function ItemList({
   // Keep the last page on screen (busy) while another filter's page loads.
   const [last, setLast] = useState<ItemsPage | undefined>(live.data)
   if (live.data && live.data !== last) setLast(live.data)
-  const page = live.data ?? last
+  // The current filters' and cursor's own answer (undefined while it loads).
+  const current = live.data
+  const page = current ?? last
   const error =
     live.error ??
     (key === initialKey && !live.data && live.updatedAt === null
@@ -207,9 +209,17 @@ export function ItemList({
               offset={pager.offset}
               count={page.items.length}
               hasPrev={pager.hasPrev}
-              hasNext={!!page.next_cursor}
+              // Only from the current cursor's own page: while the next page
+              // loads (the last one still on screen), Next stays off, so a
+              // second click can't advance the stale cursor again. Going back
+              // always works, after a failed load too.
+              hasNext={!!current?.next_cursor}
               onPrev={pager.prev}
-              onNext={() => pager.next(page.next_cursor, page.items.length)}
+              onNext={() =>
+                current && pager.next(current.next_cursor, current.items.length)
+              }
+              // Older / Newer only reads right for newest first.
+              labels={params.sort === "-updated_at" ? "time" : "sequence"}
             />
           ) : null
         }

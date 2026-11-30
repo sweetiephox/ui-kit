@@ -52,8 +52,12 @@ export async function Code({
   const html = await cached(highlighted, `${lang}\0${code}`, () =>
     codeToHtml(code.trimEnd(), {
       lang,
-      // The high-contrast light theme: github-light's orange and red fail 4.5:1.
-      themes: { light: "github-light-high-contrast", dark: "github-dark" },
+      // The high-contrast themes: github-light's orange and red, and
+      // github-dark's grey comments (3.7:1 on the dark card), fail 4.5:1.
+      themes: {
+        light: "github-light-high-contrast",
+        dark: "github-dark-high-contrast",
+      },
       defaultColor: false,
     })
   )

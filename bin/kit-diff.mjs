@@ -5,8 +5,10 @@
 //
 // Compares every kit file three ways: the hash in the panel's .kit/lock.json
 // (what the kit gave), the panel's file now, and the kit at --to (default:
-// this checkout's HEAD). Exits 1 when a file is local-edit or conflict (the
-// panel drifted; CI flags it), 2 on an error, else 0.
+// this checkout's HEAD). Exits 1 when a file is local-edit, conflict,
+// collision or missing (the panel drifted from what its lock says it was
+// given; CI flags it), 2 on an error, else 0. A file the kit dropped
+// (removed-in-kit) is not drift.
 import {
   DRIFT,
   KIT_DIR,
@@ -22,7 +24,7 @@ const HELP = {
   collision:
     "the kit now owns a path where the panel has a different file: kit-sync keeps yours and saves the kit's as <path>.kit",
   "local-edit": "changed in the panel only: upstream it, or undo it",
-  missing: "deleted from the panel: kit-sync restores it",
+  missing: "a kit file deleted from the panel: kit-sync restores it",
   "upstream-changed": "changed in the kit only: kit-sync copies it",
   "new-in-kit": "added to the kit: kit-sync adds it",
   "to-scaffold":
@@ -78,7 +80,10 @@ main((argv) => {
   console.log(`\n${parts.join(", ") || "no kit files"}`)
   if (d.drift)
     console.log(
-      `drift: ${[...DRIFT].map((s) => `${d.summary[s]} ${s}`).join(", ")}. Kit files are changed upstream, not in a panel.`
+      `drift: ${[...DRIFT]
+        .filter((s) => d.summary[s])
+        .map((s) => `${d.summary[s]} ${s}`)
+        .join(", ")}. Kit files are changed upstream, not in a panel.`
     )
   return d.drift ? 1 : 0
 })

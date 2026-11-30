@@ -4,6 +4,66 @@ Every kit version, newest first. An entry is `## X.Y.Z — YYYY-MM-DD`; a major 
 `### Migration` section. Panels read the entries between their version and the one they sync
 to (`bin/kit-sync.mjs` prints them). Old entries are never edited.
 
+## 2.0.0 — 2026-12-01
+
+Fixes from a full review of 1.0.0. Major because production panels now refuse to serve
+without a proxy secret, and the drift check fails on a deleted kit file.
+
+### Migration
+
+- **Set `PROXY_SECRET`** in the panel's env_file (`secrets/panel.env`) and have the proxy
+  send it (Caddy: `header_up X-Proxy-Secret {env.PANEL_PROXY_SECRET}`). In production a
+  panel without it answers 503 to everything but `/healthz`; `KIT_DEMO_MODE=1` disables the
+  check for demos only.
+- **Copy `templates/proxy.ts` over your `proxy.ts`** (scaffold: sync lists it, doesn't write
+  it). It now checks the proxy for pages too, not only `/api`.
+- **Add `<ThemeColor />`** inside `ThemeProvider` in `app/layout.tsx`
+  (`import { ThemeColor } from "@/components/kit/theme-color"`), and optionally use
+  `themeColorTags()` for `viewport.themeColor` (see `templates/app/layout.tsx`).
+- **`kit-diff` exits 1 when a kit file is missing.** Restore it, or upstream its removal.
+- Lists that refetch on filter changes can pass `stale` to `ListTable` while showing the
+  previous result (see `components/examples/node-list.tsx`).
+
+### Security and data safety
+
+- Proxy provenance is checked for pages, `/api` and server-side `backend()` reads, and
+  fails closed in production (`lib/proxy-trust.ts`, `proxy.ts`, `lib/server-api.ts`).
+- Writes whose success body breaks off or isn't JSON are "outcome unknown", never
+  retryable, in the browser client and in `backend()` (`decodeBody`).
+- `ListTable` rows from a previous result are inert (`stale`): no selection, no row
+  actions, so a bulk action can't target a row from the wrong filter.
+- `kit-sync` never overwrites a panel file with a `.kit` side file, validates everything
+  before writing, and rolls back if a write fails; `new-panel` checks everything first and
+  resumes an interrupted run at the same commit; a directory in the way stops before any
+  write.
+- `bin/icon add` refuses to replace a different icon (`--as`, `--force`).
+
+### Components
+
+- New `ThemeColor`: the browser chrome follows an explicit theme choice.
+- `Pager`: `labels="sequence"` (Previous/Next) for non-time sorts; an empty page reads "No
+  rows on this page · N total".
+- `ConfirmDialog` / `AlertDialog`: stay inside short viewports, actions always reachable.
+- Columns menu: columns hidden by the viewport width say so ("Shown from 1280px wide").
+- `/` routes to the visible search, opens a closed filter sheet, else the palette.
+- `DataTable` page-size changes keep one pagination state; `usePoll` backoff resets per
+  resource, on reload and on success; `useCursorPager` ignores a repeated cursor.
+- `TimeSeries` uses a real time axis with ticks independent of samples; `DayStrip`
+  announces what it draws; `DateTimeField` keeps a time typed before the day; `Freshness`
+  renders deterministically until hydration; impossible dates are refused.
+- Cron day fields follow Vixie semantics for steps; explicit fires with offsets land on
+  their UTC day.
+
+### Showcase, docs and tooling
+
+- Demo: saving no longer drops edits made in flight; Settings saves merge by revision and
+  rebase on conflict; Undo after Discard can't overwrite a newer draft; demo backend fixes
+  for drain/undo, restore, the certificate warning window, job sizes, utilisation and
+  webhook validation; detail pages refresh while a node is changing state.
+- Dark code blocks meet contrast; navigation examples lead to real places.
+- The browser suite runs in CI, in both themes, failing on page and hydration errors.
+- `bin/release-check.mjs` and `docs/releasing.md`: tag, versions and CHANGELOG must agree.
+
 ## 1.0.0 — 2026-11-30
 
 The first public release.

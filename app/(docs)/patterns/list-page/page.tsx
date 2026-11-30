@@ -19,8 +19,11 @@ import { NODE_PARAMS, pollKey, toNodesQuery } from "@/lib/demo-filters"
 
 export const metadata: Metadata = { title: "List page" }
 
-// The first page as the server would send it, computed at build time.
+// The first page as the server would send it, computed at build time, with
+// when it was read (withReadTime's `at`): its age is honest and it hydrates
+// to the same text.
 const FIRST = nodesPage(toNodesQuery({ ...NODE_PARAMS }, null))
+const FIRST_AT = Date.now()
 
 export default function ListPagePattern() {
   return (
@@ -45,6 +48,7 @@ export default function ListPagePattern() {
             <NodeList
               initial={FIRST}
               initialKey={pollKey({ ...NODE_PARAMS }, null)}
+              initialAt={FIRST_AT}
               initialError={null}
             />
           </Suspense>
