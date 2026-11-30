@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Turn a fresh `shadcn create` project into a panel on this kit
+# (docs/new-panel.md):
+#
+#   bin/new-panel <path-to-new-project> <name> <port> [--example list]
+#
+# <port> is the host port compose publishes on 127.0.0.1 (pick a free one;
+# the access proxy forwards to it). --example copies an opt-in starter (the
+# manifest's `examples`): `list` is a list page with its typed API, stub data
+# and a dev-only stub backend. Its files are the panel's own; delete or
+# rename them freely.
+#
+# What it copies and installs comes from kit.manifest.json, read at the kit's
+# HEAD commit (never the working tree):
+# every `kit` file (kept in sync later by bin/kit-sync) and every `scaffold`
+# file (the panel's from then on). It writes <panel>/.kit/lock.json, which
+# records the kit version, commit and each file's hash: commit it. Run once;
+# a panel that has a lock is updated with bin/kit-sync, never by re-running this.
+set -euo pipefail
+
+KIT="$(cd "$(dirname "$0")/.." && pwd)"
+DEST="${1:?usage: new-panel <project-dir> <name> <port>}"
+NAME="${2:?name (lowercase, dashes)}"
+PORT="${3:?host port to publish on 127.0.0.1}"
+EXAMPLE=""
+if [[ $# -gt 3 ]]; then
+  [[ "$4" == "--example" && -n "${5:-}" && $# -eq 5 ]] || {
+    echo "usage: new-panel <project-dir> <name> <port> [--example <name>]" >&2
+    exit 1
+  }
+  EXAMPLE="$5"
+  [[ "$EXAMPLE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || {
+    echo "example must be lowercase letters, digits and dashes: $EXAMPLE" >&2
+    exit 1
+  }
+fi
+
+[[ "$NAME" =~ ^[a-z0-9][a-z0-9-]*$ ]] || {
+  echo "name must be lowercase letters, digits and dashes: $NAME" >&2
+  exit 1
+}
+[[ "$PORT" =~ ^[0-9]+$ ]] && ((PORT > 0 && PORT < 65536)) || {
+  echo "port must be a number between 1 and 65535: $PORT" >&2
+  exit 1
+}
+
+[ -f "$DEST/components.json" ] || {
+  echo "$DEST is not a shadcn project. First (docs/new-panel.md):" >&2
+  echo "  npx shadcn@4.23.0 create -t next -p b5fybI -n $NAME --no-monorepo" >&2
+  exit 1
+}
+[ ! -f "$DEST/.kit/lock.json" ] || {
+  echo "$DEST already has .kit/lock.json: update it with bin/kit-sync.mjs, not new-panel." >&2
+  exit 1
+}
+
+echo "→ kit and scaffold files (kit.manifest.json)"
+node "$KIT/bin/kit-install.mjs" "$DEST" --name "$NAME" --port "$PORT"
+
+echo "→ packages (exact versions, as the kit is tested with), scripts, .gitignore"
+# Reads the manifest at the commit kit-install copied (the lock's), checks
+# every name and version, and passes each spec to npm as its own argument.
+node "$KIT/bin/kit-packages.mjs" "$DEST"
+
+if [[ -n "$EXAMPLE" ]]; then
+  echo "→ example: $EXAMPLE (the panel's own files, not in the lock)"
+  node --input-type=module -e '
+    const { installExample, main } = await import(process.argv[1])
+    main(([panelDir, name]) => {
+      const { paths } = installExample({ panelDir, name })
+      for (const path of paths) console.log(`  ${path}`)
+    })
+  ' "$KIT/bin/kit-lib.mjs" "$DEST" "$EXAMPLE"
+fi
+
+echo
+echo "Done: kit $(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version' "$DEST/.kit/lock.json"). Next (docs/new-panel.md):"
+echo "  kit.config.ts (icon, description), app/(panel)/layout.tsx nav,"
+echo "  lib/statuses.ts with defineStatuses, a typed createApi(fetcher) over"
+echo "  request()/backend(), BACKEND_URL in compose.yml, and secrets/panel.env"
+echo "  (PROXY_SECRET, BACKEND_TOKEN; gitignored) for compose's env_file."
+echo "Then: npm run typecheck && npm run lint && npm test && npm run build, and commit"
+echo "everything, .kit/lock.json included."
+if [[ "$EXAMPLE" == "list" ]]; then
+  echo
+  echo "The list example: add { href: \"/items\", label: \"Items\", icon: <ListIcon /> } to NAV"
+  echo "in app/(panel)/layout.tsx, then run it against the stub backend:"
+  echo "  BACKEND_URL=http://127.0.0.1:3000/mock-backend npm run dev   # open /items"
+fi

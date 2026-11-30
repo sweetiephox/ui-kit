@@ -1,0 +1,38 @@
+# Kit drift check (GitHub Actions). It runs bin/kit-diff from the kit against
+# this panel and fails when the panel's copy of a kit file differs from the kit
+# (local-edit or conflict; docs/kit-sync.md in the kit). The kit is cloned at
+# the version this panel's .kit/lock.json records, so the check never fails
+# just because the kit moved on.
+#
+# Set the repository variable KIT_REPO to the kit's clone URL (a fork, or the
+# public kit). Until it is set, the job is skipped. For a private kit, add a
+# read-only deploy key or token and adjust the clone step.
+name: kit-diff
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  kit-diff:
+    if: ${{ vars.KIT_REPO != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Clone the kit at the locked version
+        env:
+          KIT_REPO: ${{ vars.KIT_REPO }}
+        run: |
+          KIT_VERSION=$(node -p 'require("./.kit/lock.json").version')
+          git clone --quiet --depth 1 --branch "v$KIT_VERSION" "$KIT_REPO" "$RUNNER_TEMP/kit"
+          git -C "$RUNNER_TEMP/kit" fetch --quiet --tags --depth 1 origin "refs/tags/v$KIT_VERSION:refs/tags/v$KIT_VERSION"
+          echo "KIT_VERSION=$KIT_VERSION" >> "$GITHUB_ENV"
+      - name: Compare
+        run: node "$RUNNER_TEMP/kit/bin/kit-diff.mjs" . --to "v$KIT_VERSION"

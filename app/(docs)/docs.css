@@ -1,0 +1,52 @@
+/* The showcase's own CSS (not a kit file). */
+
+/*
+ * Docs code blocks (components/docs/code.tsx): 12.8px mono on a 20px line,
+ * 16px padding, capped at 24 lines, so the last visible line ends on a line
+ * boundary (the cap grows by a classic horizontal scrollbar's height,
+ * --code-bar). While more is hidden the edge fades (DESIGN.md §5 Scale); the
+ * fade stops above the scrollbar, so the bar stays visible.
+ */
+.code-block {
+  max-height: calc(31rem + var(--code-bar, 0px));
+  overflow: auto;
+  padding: 1rem;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  line-height: 1.25rem;
+  /* The frame around it shows the focus ring (code.tsx), unmasked. */
+  outline: none;
+  --code-fade: 2rem;
+}
+.code-block[data-fade="bottom"] {
+  mask-image: linear-gradient(
+    to bottom,
+    black calc(100% - var(--code-fade) - var(--code-bar, 0px)),
+    transparent calc(100% - var(--code-bar, 0px)),
+    black calc(100% - var(--code-bar, 0px))
+  );
+}
+.code-block[data-fade="top"] {
+  mask-image: linear-gradient(to bottom, transparent, black var(--code-fade));
+}
+.code-block[data-fade="both"] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black var(--code-fade),
+    black calc(100% - var(--code-fade) - var(--code-bar, 0px)),
+    transparent calc(100% - var(--code-bar, 0px)),
+    black calc(100% - var(--code-bar, 0px))
+  );
+}
+
+/* Shiki ships both themes as CSS variables; pick one per colour scheme. */
+.code-block pre {
+  background: transparent !important;
+}
+.code-block span {
+  color: var(--shiki-light);
+}
+.dark .code-block span {
+  color: var(--shiki-dark);
+}

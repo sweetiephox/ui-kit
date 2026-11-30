@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Find an icon in the kit's extra sets and turn it into a React component.
+
+  bin/icon search <words>            names and tags matching every word, all sets
+  bin/icon add <set>/<name> [dir]    write <dir>/<name>-icon.tsx (default components/icons)
+
+Lucide comes first: it's the preset's icon library, already installed. Use
+these sets only when lucide has nothing that fits (DESIGN.md › Icons). Sets:
+tabler (stroke), tabler-filled, phosphor (stroke, normalised to lucide's 2px),
+phosphor-fill. The component takes the same className/aria props a lucide
+icon does, so it drops into AppShell's `icon`, nav items and buttons. Its shapes
+are real elements, not an HTML string, so it also renders where there is no DOM:
+the tab icon (lib/brand-mark.tsx, ImageResponse/satori).
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parent.parent
+ICONS = KIT / "assets" / "icons"
+
+ROOT_JSX = {
+    "fill": "fill",
+    "stroke": "stroke",
+    "stroke-width": "strokeWidth",
+    "stroke-linecap": "strokeLinecap",
+    "stroke-linejoin": "strokeLinejoin",
+}
+
+# Every element and attribute the four sets use (bin/normalize-icons.py writes flat
+# shapes only). Anything else is refused rather than passed through.
+SHAPE_TAGS = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon"}
+SHAPE_ATTRS = {
+    "d": "d",
+    "x": "x",
+    "y": "y",
+    "width": "width",
+    "height": "height",
+    "rx": "rx",
+    "ry": "ry",
+    "cx": "cx",
+    "cy": "cy",
+    "r": "r",
+    "x1": "x1",
+    "y1": "y1",
+    "x2": "x2",
+    "y2": "y2",
+    "points": "points",
+    "transform": "transform",
+    "opacity": "opacity",
+    "fill": "fill",
+    "stroke": "stroke",
+    "stroke-width": "strokeWidth",
+    "stroke-linecap": "strokeLinecap",
+    "stroke-linejoin": "strokeLinejoin",
+    "stroke-miterlimit": "strokeMiterlimit",
+}
+
+
+def shapes(body, src):
+    """The SVG body as [tag, {prop: value}] pairs, lucide's icon-node format."""
+    out = []
+    rest = body
+    for m in re.finditer(r"<([a-zA-Z]+)((?:\s+[\w:-]+=\"[^\"]*\")*)\s*/>", body):
+        tag, attrs = m.group(1), m.group(2)
+        if tag not in SHAPE_TAGS:
+            sys.exit(f"{src}: <{tag}> is not a flat shape bin/icon knows")
+        props = {}
+        for key, value in re.findall(r'([\w:-]+)="([^"]*)"', attrs):
+            if key not in SHAPE_ATTRS:
+                sys.exit(f"{src}: attribute {key!r} on <{tag}> is not one bin/icon knows")
+            props[SHAPE_ATTRS[key]] = value
+        out.append([tag, props])
+        rest = rest.replace(m.group(0), "", 1)
+    if rest.strip() or not out:
+        sys.exit(f"{src}: expected only self-closing shapes inside <svg>")
+    return out
+
+
+def manifest():
+    return json.loads((ICONS / "manifest.json").read_text())
+
+
+def search(words):
+    words = [w.lower() for w in words]
+    hits = []
+    for set_name, icons in manifest()["icons"].items():
+        for name, tags in icons.items():
+            haystack = " ".join([name, *tags]).lower()
+            if all(w in haystack for w in words):
+                hits.append(f"{set_name}/{name}")
+    print("\n".join(hits) if hits else "no match; try fewer or other words")
+    print(f"\n{len(hits)} match(es). Check lucide first: https://lucide.dev/icons", file=sys.stderr)
+
+
+def pascal(name):
+    return "".join(part.capitalize() for part in re.split(r"[-_]", name) if part)
+
+
+def add(ref, out_dir):
+    set_name, _, name = ref.partition("/")
+    if not re.fullmatch(r"[a-z0-9-]+", set_name) or not re.fullmatch(r"[a-z0-9-]+", name):
+        sys.exit(f"bad icon reference {ref!r}: expected <set>/<name>, lowercase letters, digits and dashes")
+    src = ICONS / set_name / f"{name}.svg"
+    if not src.is_file():
+        sys.exit(f"no icon {ref}. Try: bin/icon search {name.split('-')[0]}")
+    svg = src.read_text().strip()
+    root = re.match(r"<svg ([^>]*)>", svg)
+    if not root:
+        sys.exit(f"{src} is not an <svg> file")
+    head = root.group(1)
+    body = re.sub(r"^<svg[^>]*>|</svg>$", "", svg)
+    nodes = shapes(body, src)
+    attrs = dict(re.findall(r'([\w:-]+)="([^"]*)"', head))
+    if "viewBox" not in attrs:
+        sys.exit(f"{src} has no viewBox")
+    jsx = [f'      viewBox="{attrs["viewBox"]}"']
+    for key, prop in ROOT_JSX.items():
+        if key in attrs:
+            jsx.append(f'      {prop}="{attrs[key]}"')
+    component = pascal(name) + "Icon"
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / f"{name}-icon.tsx"
+    rows = "\n".join(
+        "  ["
+        + json.dumps(tag)
+        + ", { "
+        + ", ".join(f"{k}: {json.dumps(v)}" for k, v in props.items())
+        + " }],"
+        for tag, props in nodes
+    )
+    target.write_text(
+        f'''import {{ createElement, type SVGProps }} from "react"
+
+// {set_name}/{name}, from the admin kit's icon sets (assets/icons, MIT).
+// Generated by bin/icon; regenerate rather than edit. Real elements, not an HTML
+// string, so it renders without a DOM too (the tab icon, lib/brand-mark.tsx).
+const SHAPES: [string, Record<string, string>][] = [
+{rows}
+]
+
+/** Takes the same className/aria props as a lucide icon. */
+export function {component}(props: SVGProps<SVGSVGElement>) {{
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width={{24}}
+      height={{24}}
+{chr(10).join(jsx)}
+      aria-hidden
+      {{...props}}
+    >
+      {{SHAPES.map(([tag, shape], i) => createElement(tag, {{ ...shape, key: i }}))}}
+    </svg>
+  )
+}}
+'''
+    )
+    print(f"wrote {target}")
+    print(f'import {{ {component} }} from "@/{out.as_posix().strip("/")}/{name}-icon"')
+
+
+def main():
+    if len(sys.argv) < 3 or sys.argv[1] not in {"search", "add"}:
+        sys.exit(__doc__)
+    if sys.argv[1] == "search":
+        search(sys.argv[2:])
+    else:
+        add(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "components/icons")
+
+
+main()
